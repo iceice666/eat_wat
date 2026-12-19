@@ -1,5 +1,7 @@
 // eat_wat front end — no build step, no dependencies.
 
+import { forecastView, mergeReadings } from "./forecast-view.js";
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MIN = 60_000;
@@ -30,6 +32,9 @@ const state = {
   status: null,
   editing: null, // meal being edited
   detailId: null,
+  dayRange: "near", // chart range while a forecast is shown: "near" | "all"
+  dayRequest: 0,
+  dayForecast: "", // last /api/forecast answer, to spot changes
 };
 
 // ---------- utils ----------
@@ -120,7 +125,7 @@ const hideTip = () => (tip.hidden = true);
  * cfg: { x:[min,max], y:[min,max], xTicks:[{v,label}], yTicks:[n], band:[lo,hi]?, hlines:[{y,cls,label}],
  *        series:[{id,color,label,points:[{x,y}]}], gap: max x-distance to connect, markers:[{x,label,title,onClick}],
  *        tooltip:(x, hits)=>html, endLabels:boolean,
- *        fan:[{x,low,high}] (shaded interval; whiskers on all but the first), vlines:[{x,label}] }
+ *        fan:[{x,low,high}] (shaded interval; whiskers on all but the first unless whiskers:false), vlines:[{x,label}] }
  *        A series may set cls (extra line class) and dotFrom (draw a dot on each point from that index).
  */
 function drawChart(el, cfg) {
@@ -177,7 +182,7 @@ function drawChart(el, cfg) {
     const at = (p, v) => `${sx(p.x).toFixed(1)},${sy(v).toFixed(1)}`;
     const outline = [...cfg.fan.map((p) => at(p, p.high)), ...[...cfg.fan].reverse().map((p) => at(p, p.low))];
     svg("polygon", { points: outline.join(" "), class: "fan" }, lines);
-    for (const p of cfg.fan.slice(1)) {
+    for (const p of cfg.whiskers === false ? [] : cfg.fan.slice(1)) {
       const x = sx(p.x);
       const [top, bottom] = [sy(p.high), sy(p.low)];
       svg("path", { d: `M${x},${top}V${bottom}M${x - 5},${top}h10M${x - 5},${bottom}h10`, class: "whisker" }, lines);
@@ -297,7 +302,11 @@ async function refreshStatus() {
     const prevLast = state.status?.readings?.last;
     state.status = s;
     renderStatus();
-    if (prevLast !== undefined && s.readings.last !== prevLast && state.view === "day" && state.day === startOfDay(Date.now())) loadDay();
+    if (state.view !== "day" || prevLast === undefined) return;
+    const today = state.day === startOfDay(Date.now());
+    if (today && s.readings.last !== prevLast) loadDay();
+    // A forecast also goes stale with time alone, and yesterday's must not stay after midnight.
+    else if (today ? JSON.stringify(await fetchForecast()) !== state.dayForecast : !$("#day-forecast").hidden) loadDay();
   } catch (e) {
     $("#sync-dot").className = "sync-dot stopped";
     $("#now-meta").textContent = "連不到伺服器";
@@ -324,21 +333,45 @@ function renderStatus() {
 
 // ---------- day view ----------
 
+const fetchForecast = () => api("/api/forecast").catch(() => null);
+
 async function loadDay() {
+  const request = ++state.dayRequest;
   const from = state.day;
   const to = addDays(from, 1) - 1;
   const today = startOfDay(Date.now());
   $("#day-label").textContent = from === today ? `今天 · ${fmtDate(from)}` : fmtDate(from, new Date(from).getFullYear() !== new Date().getFullYear());
   $("#day-next").disabled = from >= today;
   $("#day-picker").value = toLocalInput(from).slice(0, 10);
-  const [readings, meals] = await Promise.all([
+  const [readings, meals, forecast] = await Promise.all([
     api(`/api/readings?from=${from - 30 * MIN}&to=${to + 30 * MIN}`),
     api(`/api/analysis?from=${from}&to=${to}`),
+    from === today ? fetchForecast() : null, // past days show no live forecast
   ]);
-  renderDay(readings, meals, from, to);
+  if (request !== state.dayRequest) return; // a newer load is on the way
+  state.dayForecast = JSON.stringify(forecast);
+  const view = forecastView(forecast);
+  renderForecast(view);
+  renderDay(readings, meals, from, to, view);
 }
 
-function renderDay(readings, meals, from, to) {
+function renderForecast(view) {
+  const card = $("#day-forecast");
+  card.hidden = !view;
+  if (!view) return;
+  const warn = `<p class="fc-warn">研究展示，非醫療用途</p>`;
+  if (view.reason) {
+    card.innerHTML = `<div class="fc-k">目前不顯示預測</div><p class="fc-reason">${esc(view.reason)}</p>
+      ${view.t === null ? "" : `<p class="fc-basis">最新讀值：${fmtDateTime(view.t)}</p>`}${warn}`;
+    return;
+  }
+  const { head } = view;
+  card.innerHTML = `<div class="fc-k">${head.minutes} 分鐘後大約</div>
+    <div class="fc-main"><b>${Math.round(head.point)}</b><span class="muted small">mg/dL</span><span class="fc-trend">${DEMO_TREND[view.trend] ?? ""}</span></div>
+    <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · 80% 區間 ${Math.round(head.low)}–${Math.round(head.high)}</p>${warn}`;
+}
+
+function renderDay(readings, meals, from, to, view = null) {
   const inDay = readings.filter((r) => r.ts >= from && r.ts <= to);
   const vals = inDay.map((r) => r.mgdl);
   const tiles = $("#day-tiles");
@@ -364,21 +397,36 @@ function renderDay(readings, meals, from, to) {
       : "這天沒有血糖資料。伺服器同步後會出現；更早的日子可以到「設定」匯入 LibreView CSV。";
   } else empty.hidden = true;
 
-  const ys = readings.map((r) => r.mgdl);
+  const ahead = view && !view.reason ? view : null;
+  const near = !!ahead && state.dayRange === "near";
+  $("#day-range").hidden = $("#day-legend").hidden = !ahead;
+  $$("#day-range button").forEach((b) => b.classList.toggle("on", b.dataset.range === state.dayRange));
+  const shown = ahead ? mergeReadings(readings, ahead.past) : readings;
+  const x = near ? ahead.window : [from, Math.max(from + DAY, ahead?.end ?? 0)];
+  const ys = shown.filter((r) => !near || r.ts >= x[0]).map((r) => r.mgdl);
+  if (ahead) ys.push(...ahead.fan.flatMap((p) => [p.low, p.high]));
   const yLo = Math.min(50, ...ys.map((v) => v - 10));
   const yHi = Math.max(220, ...ys.map((v) => v + 20));
   const xTicks = [];
-  for (let h = 0; h <= 24; h += 3) xTicks.push({ v: from + h * 3600_000, label: h === 24 ? "" : `${pad(h)}:00`, minor: h % 6 !== 0 });
+  if (near) {
+    for (let v = new Date(x[0]).setMinutes(0, 0, 0) + 60 * MIN; v <= x[1]; v += 60 * MIN) xTicks.push({ v, label: fmtTime(v) });
+  } else {
+    for (let h = 0; h <= 24; h += 3) xTicks.push({ v: from + h * 3600_000, label: h === 24 ? "" : `${pad(h)}:00`, minor: h % 6 !== 0 });
+  }
+  const series = [{ id: "g", color: "var(--s1)", label: "血糖", points: shown.map((r) => ({ x: r.ts, y: r.mgdl })) }];
+  if (ahead) series.push({ color: "var(--s2)", label: "預測", cls: "dashed", dotFrom: 1, points: ahead.line });
   const mealsSorted = [...meals].sort((a, b) => a.ts - b.ts);
   drawChart(chartEl, {
     ariaLabel: `${fmtDate(from)} 血糖曲線`,
-    x: [from, from + DAY],
+    x,
     y: [yLo, yHi],
     xTicks,
     yTicks: niceYTicks(yLo, yHi, [40, 70, 100, 140, 180, 250, 300, 350, 400]),
     band: [70, 180],
     gap: 31 * MIN,
-    series: [{ id: "g", color: "var(--s1)", label: "血糖", points: readings.map((r) => ({ x: r.ts, y: r.mgdl })) }],
+    series,
+    fan: ahead?.fan,
+    whiskers: near,
     markers: mealsSorted.map((m, i) => ({
       x: m.ts,
       label: String(i + 1),
@@ -386,7 +434,8 @@ function renderDay(readings, meals, from, to) {
       tooltip: `${fmtTime(m.ts)} ${m.title}${m.response.delta !== null ? ` · 上升 ${signed(m.response.delta)}` : ""}`,
       onClick: () => openDetail(m.id),
     })),
-    tooltip: (x, hits) => `<div class="muted">${fmtTime(x)}</div><b>${Math.round(hits[0].p.y)}</b> mg/dL`,
+    tooltip: (x, hits) =>
+      `<div class="muted">${fmtTime(x)}${hits[0].s.label === "預測" ? " 預測" : ""}</div><b>${Math.round(hits[0].p.y)}</b> mg/dL`,
   });
 
   const list = $("#day-meals");
@@ -994,6 +1043,12 @@ $("#day-next").addEventListener("click", () => {
   state.day = addDays(state.day, 1);
   loadDay();
 });
+$$("#day-range button").forEach((b) =>
+  b.addEventListener("click", () => {
+    state.dayRange = b.dataset.range;
+    loadDay();
+  }),
+);
 $("#day-label").addEventListener("click", () => {
   const p = $("#day-picker");
   if (p.showPicker) p.showPicker();

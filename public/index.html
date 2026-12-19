@@ -38,11 +38,21 @@
         <button class="icon-btn" id="day-next" aria-label="後一天">›</button>
         <input type="date" id="day-picker" class="visually-hidden" tabindex="-1">
       </div>
+      <div class="card fc-card" id="day-forecast" aria-live="polite" hidden></div>
       <div class="tiles" id="day-tiles"></div>
       <div class="card chart-card">
         <div class="chart-head">
           <h2>血糖與飲食</h2>
           <span class="muted small">mg/dL · 目標範圍 70–180</span>
+          <div class="seg fc-range" role="group" aria-label="圖表範圍" id="day-range" hidden>
+            <button type="button" data-range="near">近況</button>
+            <button type="button" data-range="all">全天</button>
+          </div>
+        </div>
+        <div class="legend" id="day-legend" hidden>
+          <span><i style="background:var(--s1)"></i>讀值</span>
+          <span><i class="dash"></i>預測</span>
+          <span><i class="fan-key"></i>80% 區間</span>
         </div>
         <div class="chart" id="day-chart"></div>
         <p class="empty-hint" id="day-chart-empty" hidden></p>

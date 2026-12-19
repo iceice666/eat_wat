@@ -148,6 +148,16 @@ main { max-width: 960px; margin: 0 auto; padding: 12px 16px; }
 .chart .whisker { stroke: var(--s2); stroke-width: 1.5; fill: none; }
 .chart .vline { stroke: var(--text-2); stroke-width: 1; }
 
+.fc-card p { margin: 0; }
+.fc-k { font-size: 13px; color: var(--text-2); }
+.fc-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.fc-main b { font-size: 38px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.fc-trend { margin-left: auto; font-size: 20px; font-weight: 700; }
+.fc-basis { font-size: 13px; color: var(--text-2); }
+.fc-card .fc-warn { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--warn-ink); }
+.fc-reason { font-weight: 600; margin: 2px 0 !important; }
+.fc-range { margin-left: auto; font-size: 13px; }
+
 .demo-note { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 2px 10px; font-size: 13px; color: var(--text-2); }
 .demo-note b { color: var(--warn-ink); }
 .demo-trend { font-size: 13px; padding: 1px 10px; margin: 0; font-weight: 600; }
