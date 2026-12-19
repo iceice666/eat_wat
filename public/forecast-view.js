@@ -79,6 +79,7 @@ export function mergeReadings(day, recent) {
 export function reviewView(r) {
   if (!r || r.reason === NO_MODEL || !r.origins) return null;
   if (!r.count) {
+    if (r.reason) return { reason: r.reason };
     return {
       reason: r.points.length
         ? "還沒有 30 分鐘後的讀值可以比較"

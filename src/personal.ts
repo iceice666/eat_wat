@@ -15,6 +15,33 @@ const MIN_COVERAGE = 0.5;
 const CLOCK_SLACK = 5 * MIN; // a phone's clock may run ahead of the server's
 const REVIEW_AHEAD = 30; // minutes: the forecast that is compared with what happened
 const MATCH = 7.5 * MIN; // how far the compared reading may be from the forecast time
+const FUTURE = 10 * MIN; // a synced reading further ahead than this means the times are wrong
+const HOUR = 60 * MIN;
+// The sensor measures 40 to 500 mg/dL; a value at either end only says "beyond this".
+const SENSOR_LOW = 40;
+const SENSOR_HIGH = 500;
+
+const saturated = (mgdl: number) => mgdl <= SENSOR_LOW || mgdl >= SENSOR_HIGH;
+
+/**
+ * Why synced times cannot be trusted, or null. Readings ahead of the clock mean
+ * the timestamps were read in the wrong zone, so earlier ones are shifted too.
+ * CSV rows are converted with the browser's zone and are not judged here.
+ */
+function timeProblem(store: Store, now: number): string | null {
+  const ahead = (store.latestSynced()?.ts ?? now) - now;
+  if (ahead <= FUTURE) return null;
+  const amount = ahead < 50 * MIN ? ` ${Math.round(ahead / MIN)} 分鐘` : `約 ${Math.round(ahead / HOUR)} 小時`;
+  return `讀值時間比現在晚${amount}，時間可能解析錯誤，不顯示預測`;
+}
+
+/** Added to the stale reason when the age is close to whole hours, as a zone error would be. */
+function offsetHint(age: number): string {
+  const hours = Math.round(age / HOUR);
+  return hours >= 1 && Math.abs(age - hours * HOUR) < 8 * MIN
+    ? `（約 ${hours} 小時前，可能是感測器斷線或時間偏移）`
+    : "";
+}
 
 export interface Models {
   model: Model | null; // null: this server cannot evaluate the model kind
@@ -116,8 +143,18 @@ export function personalForecast(store: Store, models: Models | null, options: P
   state.coverage = here?.coverage ?? null; // reported even without a model
 
   if (!models?.model) return none("伺服器沒有可用的預測模型");
+  const wrongTime = timeProblem(store, now);
+  // No `t`: the latest reading up to now is not the latest one there is.
+  if (wrongTime) return { ...none(wrongTime), t: null, next: null, actual: [] };
   if (t === null) return none("還沒有血糖讀值");
-  if (at - t > STALE_AFTER) return none("最新讀值已超過 30 分鐘，不顯示預測");
+  if (at - t > STALE_AFTER) {
+    return none(`最新讀值已超過 30 分鐘，不顯示預測${options.at === undefined ? offsetHint(at - t) : ""}`);
+  }
+  const last = history[history.length - 1]!.mgdl;
+  if (saturated(last)) {
+    const end = last <= SENSOR_LOW ? `下限（${SENSOR_LOW}` : `上限（${SENSOR_HIGH}`;
+    return none(`最新讀值已到感測器量測${end} mg/dL），實際值不明，不顯示預測`);
+  }
   if (state.coverage === null || state.coverage < MIN_COVERAGE) {
     const percent = Math.floor((state.coverage ?? 0) * 100);
     return none(`特徵不足：過去 12 小時只有 ${percent}% 的時段有讀值，未達一半`);
@@ -155,6 +192,7 @@ export function reviewForecast(
 ) {
   const rows = store.readings(from - WINDOW, to + REVIEW_AHEAD * MIN + MATCH).map(({ ts, mgdl }) => ({ ts, mgdl }));
   const meals = store.meals(from - WINDOW, to).map(({ ts, carbs }) => ({ ts, carbs }));
+  const wrongTime = models?.model ? timeProblem(store, Date.now()) : null;
   const points: ReviewPoint[] = [];
   let origins = 0;
   let start = 0; // first row inside the model's window
@@ -162,7 +200,7 @@ export function reviewForecast(
     const { ts: t, mgdl } = rows[i]!;
     if (t < from) continue;
     origins++;
-    if (!models?.model) continue;
+    if (!models?.model || wrongTime || saturated(mgdl)) continue;
     while (rows[start]!.ts < t - WINDOW) start++;
     const eaten = meals.filter((m) => m.ts >= t - WINDOW && m.ts <= t);
     const made = forecastAt(models, rows.slice(start, i + 1), eaten, t, options.preferMeal !== false).forecast;
@@ -181,7 +219,7 @@ export function reviewForecast(
   const mean = (value: (p: ReviewPoint) => number) =>
     compared.length ? compared.reduce((sum, p) => sum + value(p), 0) / compared.length : null;
   return {
-    reason: models?.model ? null : "伺服器沒有可用的預測模型",
+    reason: models?.model ? wrongTime : "伺服器沒有可用的預測模型",
     minutes: REVIEW_AHEAD,
     origins, // readings in the range, with or without a forecast
     count: compared.length,

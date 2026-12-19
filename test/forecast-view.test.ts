@@ -60,6 +60,7 @@ test("look-back: errors to one decimal, difference from no change, and nothing t
   expect(reviewView({ ...review, mae: 14 }).better).toBe(-2);
   expect(reviewView({ ...review, count: 0 }).reason).toContain("30 分鐘後");
   expect(reviewView({ ...review, count: 0, points: [] }).reason).toContain("12 小時");
+  expect(reviewView({ ...review, count: 0, reason: "最新讀值已超過 30 分鐘" })).toEqual({ reason: "最新讀值已超過 30 分鐘" });
   expect(reviewView({ ...review, origins: 0 })).toBeNull();
   expect(reviewView({ ...review, reason: "伺服器沒有可用的預測模型" })).toBeNull();
   expect(reviewView(null)).toBeNull();
