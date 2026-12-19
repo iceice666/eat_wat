@@ -37,6 +37,15 @@ export interface Forecast {
   trend: Trend; // 30-minute horizon
 }
 
+/** The network's 30-minute outputs before calibration and thresholds. */
+export interface NetworkOutput {
+  point: number; // change from the current reading, mg/dL
+  q10: number; // as point
+  q90: number;
+  rise: number; // log-odds
+  fall: number;
+}
+
 export interface Features {
   now: number; // glucose at the origin, mg/dL
   sequence: number[][]; // STEPS x [relative glucose, mask, carbs]
@@ -257,6 +266,16 @@ export function forecast(
   meals: readonly ForecastMeal[],
   t: number,
 ): Forecast | null {
+  return evaluate(model, readings, meals, t)?.forecast ?? null;
+}
+
+/** forecast() together with the inputs and raw outputs that the stack combines. */
+export function evaluate(
+  model: Model,
+  readings: readonly ForecastReading[],
+  meals: readonly ForecastMeal[],
+  t: number,
+): { features: Features; network: NetworkOutput; forecast: Forecast } | null {
   const features = buildFeatures(readings, meals, t);
   if (!features) return null;
 
@@ -270,7 +289,8 @@ export function forecast(
   const state = layerNorm(model.finalNorm, stem.map((v, i) => v + residual[i])).map(gelu);
 
   const { now } = features;
-  const point = Array.from(apply(model.point, state), (v) => now + v * model.scale);
+  const change = apply(model.point, state);
+  const point = Array.from(change, (v) => now + v * model.scale);
   const quantile = apply(model.quantile, state);
   const low = point.map((p, h) =>
     Math.min(p, now + quantile[h * QUANTILES] * model.scale - model.calibration[h]));
@@ -284,5 +304,13 @@ export function forecast(
   if (rise > 0 && rise >= fall) trend = "rising";
   else if (fall > 0) trend = "falling";
 
-  return { t, point, low, high, trend };
+  const network: NetworkOutput = {
+    point: change[0] * model.scale, // index 0 is 30 min
+    q10: quantile[0] * model.scale,
+    q90: quantile[QUANTILES - 1] * model.scale,
+    rise: event[0],
+    fall: event[1],
+  };
+
+  return { features, network, forecast: { t, point, low, high, trend } };
 }

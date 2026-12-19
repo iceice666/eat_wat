@@ -3,8 +3,9 @@
 
 import { CALIB_WINDOW, offsetFrom, pastResiduals } from "./calibrate.ts";
 import type { Store } from "./db.ts";
-import { HORIZONS, buildFeatures, forecast, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
+import { HORIZONS, buildFeatures, evaluate, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
 import { mealForecast, type MealModel } from "./mealmodel.ts";
+import { STACK_HORIZON, combine, type Stack } from "./stack.ts";
 import { toMinute } from "./time.ts";
 
 const MIN = 60_000;
@@ -49,24 +50,33 @@ function offsetHint(age: number): string {
 export interface Models {
   model: Model | null; // null: this server cannot evaluate the model kind
   mealModel: MealModel | null;
+  stack?: Stack | null; // replaces the 30-minute output of `model` outside the post-meal model
 }
 
-/** The post-meal model while it applies, otherwise the base model. */
+/** The post-meal model while it applies, otherwise the base model, at 30 minutes the stack if given. */
 export function predict(
   model: Model,
   mealModel: MealModel | null,
   readings: readonly ForecastReading[],
   meals: readonly ForecastMeal[],
   t: number,
+  stack?: Stack | null,
 ) {
   const after = mealModel ? mealForecast(mealModel, model, readings, meals, t) : null;
   if (after) return { kind: "meal" as const, ...after };
-  const b = forecast(model, readings, meals, t);
-  return b && {
+  const made = evaluate(model, readings, meals, t);
+  if (!made) return null;
+  const { features, network, forecast: b } = made;
+  const stacked = stack ? combine(stack, network, features) : null;
+  const { now } = features;
+  return {
     kind: "base" as const,
-    trend: b.trend,
-    horizons: HORIZONS.map((minutes, h) => ({ minutes, point: b.point[h]!, low: b.low[h]!, high: b.high[h]! }))
-      .sort((a, c) => a.minutes - c.minutes),
+    trend: stacked?.trend ?? b.trend,
+    horizons: HORIZONS.map((minutes, h) =>
+      stacked && minutes === STACK_HORIZON
+        ? { minutes, point: now + stacked.change, low: now + stacked.low, high: now + stacked.high }
+        : { minutes, point: b.point[h]!, low: b.low[h]!, high: b.high[h]! },
+    ).sort((a, c) => a.minutes - c.minutes),
   };
 }
 
@@ -84,7 +94,7 @@ export interface PersonalOptions {
  * the given meals (those after `t` count as eaten at `t`). All times are UTC ms.
  */
 function forecastAt(
-  { model, mealModel }: Models,
+  { model, mealModel, stack }: Models,
   history: readonly ForecastReading[],
   eaten: readonly ForecastMeal[],
   t: number,
@@ -106,6 +116,7 @@ function forecastAt(
           readings,
           meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs })),
           t + shift,
+          stack,
         )
       : null;
   return { coverage, forecast: run(eaten), run };
@@ -116,20 +127,22 @@ function forecastAt(
  * and its interval move by the user's own past errors; the post-meal model's
  * output is returned as it is. `rows` and `meals` reach LOOKBACK before `t`.
  */
-function calibrator(model: Model, rows: readonly ForecastReading[], meals: readonly ForecastMeal[], t: number) {
+function calibrator(models: Models, rows: readonly ForecastReading[], meals: readonly ForecastMeal[], t: number) {
+  // Past errors are those of the same predictor that is being corrected.
+  const uncorrected: Models = { ...models, mealModel: null };
   let offsets: Map<number, number> | undefined;
   return (made: ReturnType<typeof predict>): ReturnType<typeof predict> => {
     if (made?.kind !== "base") return made;
     offsets ??= new Map(
       [
         ...pastResiduals(
-          model,
+          models.stack ?? models.model!,
           rows,
           meals,
           t,
           WINDOW,
           (history, eaten, p) => {
-            const at = forecastAt({ model, mealModel: null }, history, eaten, p, false).forecast;
+            const at = forecastAt(uncorrected, history, eaten, p, false).forecast;
             return at && new Map(at.horizons.map((h) => [h.minutes, h.point]));
           },
           (mgdl) => !saturated(mgdl),
@@ -204,7 +217,7 @@ export function personalForecast(store: Store, models: Models | null, options: P
     options.calibrate === false
       ? (made: ReturnType<typeof predict>) => made
       : calibrator(
-          models.model,
+          models,
           store.readings(t - LOOKBACK, t),
           store.meals(t - LOOKBACK, t),
           t,
@@ -253,7 +266,7 @@ export function reviewForecast(
     while (rows[start]!.ts < t - WINDOW) start++;
     const eaten = meals.filter((m) => m.ts >= t - WINDOW && m.ts <= t);
     let made = forecastAt(models, rows.slice(start, i + 1), eaten, t, options.preferMeal !== false).forecast;
-    if (options.calibrate !== false) made = calibrator(models.model, rows, meals, t)(made);
+    if (options.calibrate !== false) made = calibrator(models, rows, meals, t)(made);
     const head = made?.horizons.find((h) => h.minutes === REVIEW_AHEAD);
     if (!head) continue;
     const x = t + REVIEW_AHEAD * MIN;

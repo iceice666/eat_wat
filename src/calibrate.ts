@@ -1,9 +1,10 @@
 // Personal error correction of the trend model: the next point forecast is moved
 // by the user's own past errors (actual − predicted) from the same 6-hour part of
 // the local day, shrunk towards zero: sum / (count + k). Evaluated offline in
-// GlucoGuard (scripts/eval_q3_app_calib.py); the post-meal model is not corrected.
+// GlucoGuard (scripts/eval_q3_app_calib.py), and checked again on the 30-minute
+// stack; the post-meal model is not corrected.
 
-import { HORIZONS, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
+import { HORIZONS, type ForecastMeal, type ForecastReading } from "./forecast.ts";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -44,7 +45,7 @@ export type PastForecast = (
 ) => ReadonlyMap<number, number> | null;
 
 // Past forecasts are slow to recompute. `inputs` detects readings or meals changed since.
-const cache = new WeakMap<Model, Map<number, { inputs: string; points: ReadonlyMap<number, number> | null }>>();
+const cache = new WeakMap<object, Map<number, { inputs: string; points: ReadonlyMap<number, number> | null }>>();
 
 /** First index whose time is not before `ts`. */
 function lowerBound(rows: readonly ForecastReading[], ts: number): number {
@@ -61,10 +62,11 @@ function lowerBound(rows: readonly ForecastReading[], ts: number): number {
 /**
  * The past errors usable at `t`, by horizon minutes. `rows` (sorted by time) and
  * `meals` must reach `history` further back than the oldest origin used, which is
- * about CALIB_WINDOW before `t`. Nothing timed after `t` is used.
+ * about CALIB_WINDOW before `t`. Nothing timed after `t` is used. `predictor`
+ * is the loaded model or stack behind `past`; cached forecasts belong to it.
  */
 export function pastResiduals(
-  model: Model,
+  predictor: object,
   rows: readonly ForecastReading[],
   meals: readonly ForecastMeal[],
   t: number,
@@ -72,8 +74,8 @@ export function pastResiduals(
   past: PastForecast,
   usable: (mgdl: number) => boolean,
 ): Map<number, Residual[]> {
-  let done = cache.get(model);
-  if (!done) cache.set(model, (done = new Map()));
+  let done = cache.get(predictor);
+  if (!done) cache.set(predictor, (done = new Map()));
   const residuals = new Map<number, Residual[]>(HORIZONS.map((h) => [h, []]));
   const part = block(t);
   const oldest = t - CALIB_WINDOW - Math.max(...HORIZONS) * MIN - MATCH;

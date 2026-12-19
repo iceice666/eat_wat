@@ -10,6 +10,7 @@ import { analyzeMeal, relativeCurve } from "./analysis.ts";
 import { parseLibreViewCsv } from "./csv.ts";
 import { loadModel, type ForecastMeal, type ForecastReading } from "./forecast.ts";
 import { loadMealModel } from "./mealmodel.ts";
+import { loadStack, type Stack } from "./stack.ts";
 import { personalForecast, predict, reviewForecast, type Models } from "./personal.ts";
 import { estimateCarbs } from "./food.ts";
 
@@ -169,16 +170,30 @@ function analyzeOne(m: ReturnType<Store["meal"]> & {}, withCurve: boolean) {
 
 let modelCache: (Models & { kind: string }) | null = null;
 
+/** The 30-minute stack, when stack.json is there and was exported for this model.json. */
+async function loadStackFile(modelBytes: ArrayBuffer): Promise<Stack | null> {
+  const file = Bun.file(join(config.demoDir, "stack.json"));
+  if (!(await file.exists())) return null;
+  try {
+    return loadStack(await file.json(), new Bun.CryptoHasher("sha256").update(modelBytes).digest("hex"));
+  } catch (error) {
+    console.warn(`不使用組合模型：${(error as Error).message}`);
+    return null;
+  }
+}
+
 async function loadModels() {
   if (modelCache) return modelCache;
   const modelFile = Bun.file(join(config.demoDir, "model.json"));
   if (!(await modelFile.exists())) return null;
-  const model = await modelFile.json();
+  const modelBytes = await modelFile.arrayBuffer();
+  const model = JSON.parse(new TextDecoder().decode(modelBytes));
   const mealFile = Bun.file(join(config.demoDir, "meal.json"));
   modelCache = {
     mealModel: model.kind !== "linear" && (await mealFile.exists()) ? loadMealModel(await mealFile.json()) : null,
     kind: String(model.kind),
     model: model.kind === "linear" ? null : loadModel(model),
+    stack: model.kind === "linear" ? null : await loadStackFile(modelBytes),
   };
   return modelCache;
 }
@@ -240,6 +255,7 @@ async function demoApi(url: URL): Promise<Response> {
     const carbs = Number(url.searchParams.get("carbs"));
     const typed = eatAt !== null && eatAt <= t && eatAt > t - 180 * MIN && carbs >= 0 && carbs <= 500 ? { ts: eatAt, carbs } : null;
     const mealModel = url.searchParams.get("model") === "base" ? null : demo.mealModel;
+    // The demo keeps the network alone: no stack here.
     const run = (eaten: ForecastMeal[]) => demo.model && predict(demo.model, mealModel, readings, eaten, t);
     const eaten = typed ? [...meals, typed].sort((a, b) => a.ts - b.ts) : meals;
     return json({
