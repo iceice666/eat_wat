@@ -1,6 +1,7 @@
 // Forecast from the user's own readings and meals, in the same shape as the
 // demo replay. Nothing is written to the database.
 
+import { CALIB_WINDOW, offsetFrom, pastResiduals } from "./calibrate.ts";
 import type { Store } from "./db.ts";
 import { HORIZONS, buildFeatures, forecast, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
 import { mealForecast, type MealModel } from "./mealmodel.ts";
@@ -17,6 +18,8 @@ const REVIEW_AHEAD = 30; // minutes: the forecast that is compared with what hap
 const MATCH = 7.5 * MIN; // how far the compared reading may be from the forecast time
 const FUTURE = 10 * MIN; // a synced reading further ahead than this means the times are wrong
 const HOUR = 60 * MIN;
+// How far before an origin the past errors of the correction need readings and meals.
+const LOOKBACK = CALIB_WINDOW + WINDOW + 2 * HOUR;
 // The sensor measures 40 to 500 mg/dL; a value at either end only says "beyond this".
 const SENSOR_LOW = 40;
 const SENSOR_HIGH = 500;
@@ -73,6 +76,7 @@ export interface PersonalOptions {
   at?: number; // look back: answer as of this UTC time; default now
   typed?: ForecastMeal | null; // a meal being tried out, not stored
   preferMeal?: boolean; // false: base model only
+  calibrate?: boolean; // false: without the personal error correction
 }
 
 /**
@@ -105,6 +109,41 @@ function forecastAt(
         )
       : null;
   return { coverage, forecast: run(eaten), run };
+}
+
+/**
+ * The personal error correction for forecasts made at `t`: a trend-model forecast
+ * and its interval move by the user's own past errors; the post-meal model's
+ * output is returned as it is. `rows` and `meals` reach LOOKBACK before `t`.
+ */
+function calibrator(model: Model, rows: readonly ForecastReading[], meals: readonly ForecastMeal[], t: number) {
+  let offsets: Map<number, number> | undefined;
+  return (made: ReturnType<typeof predict>): ReturnType<typeof predict> => {
+    if (made?.kind !== "base") return made;
+    offsets ??= new Map(
+      [
+        ...pastResiduals(
+          model,
+          rows,
+          meals,
+          t,
+          WINDOW,
+          (history, eaten, p) => {
+            const at = forecastAt({ model, mealModel: null }, history, eaten, p, false).forecast;
+            return at && new Map(at.horizons.map((h) => [h.minutes, h.point]));
+          },
+          (mgdl) => !saturated(mgdl),
+        ),
+      ].map(([minutes, residuals]) => [minutes, offsetFrom(residuals, t)]),
+    );
+    return {
+      ...made,
+      horizons: made.horizons.map((h) => {
+        const by = offsets!.get(h.minutes) ?? 0;
+        return { minutes: h.minutes, point: h.point + by, low: h.low + by, high: h.high + by };
+      }),
+    };
+  };
 }
 
 /**
@@ -161,9 +200,18 @@ export function personalForecast(store: Store, models: Models | null, options: P
   }
 
   const run = here!.run;
-  state.forecast = typed ? run([...eaten, typed]) : here!.forecast;
+  const correct =
+    options.calibrate === false
+      ? (made: ReturnType<typeof predict>) => made
+      : calibrator(
+          models.model,
+          store.readings(t - LOOKBACK, t),
+          store.meals(t - LOOKBACK, t),
+          t,
+        );
+  state.forecast = correct(typed ? run([...eaten, typed]) : here!.forecast);
   // Compared with a 0 g meal at the same time, so both curves come from the same model.
-  state.without = typed ? run([...eaten, { ts: typed.ts, carbs: 0 }]) : null;
+  state.without = typed ? correct(run([...eaten, { ts: typed.ts, carbs: 0 }])) : null;
   return state;
 }
 
@@ -180,7 +228,8 @@ export interface ReviewPoint {
 /**
  * The 30-minute forecast recomputed after the fact for every reading in [from, to]
  * (UTC ms), each from only the readings and meals timed at or before it. A meal
- * logged later with an earlier time is included. Errors are over the points that
+ * logged later with an earlier time is included. Trend-model points carry the
+ * personal error correction as of t. Errors are over the points that
  * have an actual reading; `inside` is the share of those within the interval.
  */
 export function reviewForecast(
@@ -188,10 +237,10 @@ export function reviewForecast(
   models: Models | null,
   from: number,
   to: number,
-  options: { preferMeal?: boolean } = {},
+  options: { preferMeal?: boolean; calibrate?: boolean } = {},
 ) {
-  const rows = store.readings(from - WINDOW, to + REVIEW_AHEAD * MIN + MATCH).map(({ ts, mgdl }) => ({ ts, mgdl }));
-  const meals = store.meals(from - WINDOW, to).map(({ ts, carbs }) => ({ ts, carbs }));
+  const rows = store.readings(from - LOOKBACK, to + REVIEW_AHEAD * MIN + MATCH).map(({ ts, mgdl }) => ({ ts, mgdl }));
+  const meals = store.meals(from - LOOKBACK, to).map(({ ts, carbs }) => ({ ts, carbs }));
   const wrongTime = models?.model ? timeProblem(store, Date.now()) : null;
   const points: ReviewPoint[] = [];
   let origins = 0;
@@ -203,7 +252,8 @@ export function reviewForecast(
     if (!models?.model || wrongTime || saturated(mgdl)) continue;
     while (rows[start]!.ts < t - WINDOW) start++;
     const eaten = meals.filter((m) => m.ts >= t - WINDOW && m.ts <= t);
-    const made = forecastAt(models, rows.slice(start, i + 1), eaten, t, options.preferMeal !== false).forecast;
+    let made = forecastAt(models, rows.slice(start, i + 1), eaten, t, options.preferMeal !== false).forecast;
+    if (options.calibrate !== false) made = calibrator(models.model, rows, meals, t)(made);
     const head = made?.horizons.find((h) => h.minutes === REVIEW_AHEAD);
     if (!head) continue;
     const x = t + REVIEW_AHEAD * MIN;

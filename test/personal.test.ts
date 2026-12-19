@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { CALIB_WINDOW, offsetFrom } from "../src/calibrate.ts";
 import { openDb, Store } from "../src/db.ts";
 import { forecast, loadModel } from "../src/forecast.ts";
 import type { MealModel } from "../src/mealmodel.ts";
@@ -62,7 +63,7 @@ function recorded(upTo = replay.readings.length - 1) {
 function expectSameAsReplay(index: number) {
   const [wall] = replay.readings[index]!;
   const at = utc(wall);
-  const result = personalForecast(recorded(), base, { at });
+  const result = personalForecast(recorded(), base, { at, calibrate: false });
   const expected = forecast(
     model,
     replay.readings.map(([ts, mgdl]) => ({ ts, mgdl })),
@@ -278,6 +279,60 @@ describe("reviewForecast", () => {
     // Only the times with at least 24 of the past 48 quarter hours are forecast.
     expect(reviewForecast(steps(T, 30), base, T - DAY, T)).toMatchObject({ origins: 30, reason: null });
     expect(reviewForecast(steps(T, 30), base, T - DAY, T).points.length).toBe(7);
+  });
+});
+
+describe("personal error correction", () => {
+  const DAY = 1440 * MIN;
+  const at = utc(replay.readings[400]![0]);
+  const horizons = (store: Store, options: Parameters<typeof personalForecast>[2] = {}, models = base) =>
+    personalForecast(store, models, { at, ...options }).forecast!.horizons;
+
+  test("sum / (count + 48) of the errors in the same 6 hours of the day, known by t and within 3 days", () => {
+    const t = utc(Date.UTC(2026, 0, 10, 13));
+    const made = (origin: number, value: number, known = origin + 30 * MIN) => ({ origin, known, value });
+    const same = [made(t - DAY, 10), made(t - DAY + 4 * 60 * MIN, 20), made(t - 40 * MIN, 30)];
+    expect(offsetFrom([], t)).toBe(0);
+    expect(offsetFrom(same, t)).toBeCloseTo(60 / 51, 10); // 12:20 and 17:00 count as afternoon
+    const unused = [
+      made(t - 90 * MIN, 99), // 11:30, another part of the day
+      made(t - 10 * MIN, 99), // not answered yet
+      made(t - DAY, 99, t - CALIB_WINDOW), // too old
+    ];
+    expect(offsetFrom([...same, ...unused], t)).toBeCloseTo(60 / 51, 10);
+  });
+
+  test("moves the trend model's points and intervals together, and nothing without past errors", () => {
+    const store = recorded();
+    const plain = horizons(store, { calibrate: false });
+    const moved = horizons(store);
+    for (const [i, h] of moved.entries()) {
+      const by = h.point - plain[i]!.point;
+      expect(Math.abs(by)).toBeGreaterThan(0.01);
+      expect(h.low - plain[i]!.low).toBeCloseTo(by, 9);
+      expect(h.high - plain[i]!.high).toBeCloseTo(by, 9);
+    }
+    // Just enough history for one forecast: no earlier time had enough to be forecast.
+    const first = empty();
+    first.upsertReadings(Array.from({ length: 24 }, (_, k) => row(at - k * 15 * MIN, 100 + k)));
+    expect(horizons(first)).toEqual(horizons(first, { calibrate: false }));
+  });
+
+  test("readings added after an earlier answer change the correction of later ones", () => {
+    const store = recorded();
+    const before = horizons(store);
+    store.upsertReadings(store.readings(at - DAY - 60 * MIN, at - DAY + 60 * MIN).map((r) => ({ ...r, mgdl: r.mgdl + 60 })));
+    const after = horizons(store);
+    expect(after).not.toEqual(before);
+    expect(horizons(store, { calibrate: false })).toEqual(horizons(recorded(), { calibrate: false }));
+  });
+
+  test("the post-meal model is not corrected", () => {
+    const store = recorded();
+    store.addMeal(meal(at - 30 * MIN, 45));
+    const models = { model, mealModel };
+    expect(personalForecast(store, models, { at }).forecast!.kind).toBe("meal");
+    expect(horizons(store, {}, models)).toEqual(horizons(store, { calibrate: false }, models));
   });
 });
 
