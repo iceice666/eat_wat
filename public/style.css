@@ -158,6 +158,14 @@ main { max-width: 960px; margin: 0 auto; padding: 12px 16px; }
 .fc-reason { font-weight: 600; margin: 2px 0 !important; }
 .fc-range { margin-left: auto; font-size: 13px; }
 
+.food-result { margin: -6px 0 0; color: var(--text-2); }
+.try { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-width: 0; }
+.try p { margin: 0; }
+.try .legend { margin-top: 4px; }
+.try .legend i.muted-dash { border-top-color: var(--muted); }
+.try .chart { height: 150px; }
+.try .fc-warn { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--warn-ink); }
+
 .demo-note { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 2px 10px; font-size: 13px; color: var(--text-2); }
 .demo-note b { color: var(--warn-ink); }
 .demo-trend { font-size: 13px; padding: 1px 10px; margin: 0; font-weight: 600; }

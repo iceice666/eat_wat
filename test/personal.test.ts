@@ -187,7 +187,13 @@ describe("personalForecast", () => {
     const typed = { ts: T + 10 * MIN, carbs: 80 };
     const tried = personalForecast(store, base, { at: T + 10 * MIN, typed });
     expect(tried.typed).toEqual(typed);
-    expect(tried.without).toEqual(plain.forecast);
+    store.addMeal(meal(typed.ts, 0));
+    expect(tried.without).toEqual(personalForecast(store, base, { at: T + 10 * MIN }).forecast);
+    store.deleteMeal(store.meals(0, typed.ts)[0]!.id);
+    const models = { model, mealModel };
+    const zero = personalForecast(store, models, { at: T + 10 * MIN, typed: { ts: typed.ts, carbs: 0 } });
+    expect([zero.forecast!.kind, zero.without!.kind]).toEqual(["meal", "meal"]);
+    expect(zero.without).toEqual(zero.forecast);
     expect(tried.forecast!.horizons[1]!.point).not.toBe(plain.forecast!.horizons[1]!.point);
     expect(store.meals(0, T + 1440 * MIN)).toEqual([]);
     for (const bad of [{ ts: T + 16 * MIN, carbs: 80 }, { ts: T - 180 * MIN, carbs: 80 }, { ts: T, carbs: 501 }, { ts: T, carbs: NaN }]) {

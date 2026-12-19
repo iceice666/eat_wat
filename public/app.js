@@ -1,6 +1,6 @@
 // eat_wat front end — no build step, no dependencies.
 
-import { forecastView, mergeReadings } from "./forecast-view.js";
+import { forecastView, isNearNow, mergeReadings, tryView } from "./forecast-view.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -552,6 +552,7 @@ function openForm(meal = null) {
   const cur = $("#photo-cur");
   cur.hidden = !meal?.photo;
   if (meal?.photo) $("img", cur).src = `/photos/${meal.photo}`;
+  resetTry();
   $("#meal-dialog").showModal();
   if (!meal) setTimeout(() => f.elements.title.focus(), 50);
 }
@@ -560,13 +561,123 @@ $("#fab").addEventListener("click", () => openForm());
 $("#meal-cancel").addEventListener("click", () => $("#meal-dialog").close());
 $("#meal-form").ts.addEventListener("change", (e) => {
   if (state.editing) return;
+  updateTry();
   const t = new Date(e.target.value).getTime();
   if (Number.isFinite(t)) $$('input[name="kind"]').forEach((r) => (r.checked = r.value === kindFor(t)));
+});
+
+// ---------- trying out a meal before eating it (new records only; nothing is stored) ----------
+
+const trial = { run: 0, timer: null, pending: null, typedCarbs: false };
+
+function resetTry() {
+  clearTimeout(trial.timer);
+  Object.assign(trial, { run: trial.run + 1, timer: null, pending: null, typedCarbs: false });
+  $("#meal-food").hidden = $("#meal-try").hidden = true;
+}
+
+/** Keyword estimate of the description; fills the carbs field unless the user typed there. */
+async function estimateMeal() {
+  trial.timer = null;
+  const f = $("#meal-form");
+  const text = f.elements.title.value.trim();
+  const run = trial.run;
+  const r = text ? await api(`/api/food?text=${encodeURIComponent(text)}`).catch(() => null) : null;
+  if (run !== trial.run) return;
+  if (!trial.typedCarbs) f.carbs.value = r?.items.length ? r.total : "";
+  const el = $("#meal-food");
+  el.hidden = !r;
+  if (r) {
+    const known = r.items.map((i) => `${i.name} ×${i.count}${i.unit}＝${i.carbs}g`).join("、");
+    const unknown = r.unknown.length ? `認不出「${r.unknown.join("」「")}」，請把它的醣類加進上面的欄位。` : "";
+    el.textContent = `${known ? `估算：${known}；合計 ${r.total}g（可改）。` : ""}${unknown}`;
+  }
+  await updateTry();
+}
+
+async function updateTry() {
+  const f = $("#meal-form");
+  const box = $("#meal-try");
+  const ts = new Date(f.ts.value).getTime();
+  const carbs = Number(f.carbs.value);
+  const run = ++trial.run;
+  if (state.editing || f.carbs.value === "" || !(carbs > 0 && carbs <= 500) || !isNearNow(ts, Date.now())) {
+    box.hidden = true;
+    return;
+  }
+  const answer = await api(`/api/forecast?eat=${ts}&carbs=${carbs}`).catch(() => null);
+  if (run !== trial.run) return;
+  const view = tryView(answer);
+  box.hidden = !view;
+  if (view) renderTry(view, carbs);
+}
+
+function renderTry(v, carbs) {
+  const ok = !v.reason;
+  $("#meal-try-legend").hidden = $("#meal-try-chart").hidden = !ok;
+  if (!ok) {
+    $("#meal-try-text").innerHTML = `<div class="fc-k">目前無法試算</div><p class="fc-basis">${esc(v.reason)}</p>`;
+    return;
+  }
+  const head = v.rise > 0 ? `<b>+${v.rise}</b><span class="muted small">mg/dL</span>` : `<b>不上升</b>`;
+  const when = v.rise > 0 ? `約 ${v.minutes} 分鐘後到 ${v.peak}` : `預估不高於現在的 ${v.mgdl}`;
+  const extra = Math.abs(v.extra) <= 2 ? "和不吃差不多" : `比不吃${v.extra > 0 ? "多" : "少"} ${Math.abs(v.extra)}`;
+  $("#meal-try-text").innerHTML = `<div class="fc-k">吃下 ${fmtN(carbs)}g 醣類，預估最高上升</div>
+    <div class="fc-main">${head}</div>
+    <p><b>${when}</b> · ${extra}</p>
+    <p class="fc-basis">以 ${fmtTime(v.t)} 的讀值 ${v.mgdl} 推算，只看到 ${v.reach} 分鐘內</p>`;
+
+  const x = [v.t - 60 * MIN, v.t + (v.reach + 3) * MIN];
+  const past = v.past.filter((r) => r.ts >= x[0]).map((r) => ({ x: r.ts, y: r.mgdl }));
+  const ys = [...past, ...v.line, ...v.without].map((p) => p.y);
+  const yLo = Math.min(...ys) - 15;
+  const yHi = Math.max(...ys) + 15;
+  const xTicks = [{ v: v.t, label: fmtTime(v.t) }];
+  for (let m = 30; m <= v.reach; m += 30) xTicks.push({ v: v.t + m * MIN, label: `+${m}分`, minor: m % 60 !== 0 });
+  drawChart($("#meal-try-chart"), {
+    ariaLabel: "吃這餐和不吃的預測曲線",
+    x,
+    y: [yLo, yHi],
+    xTicks,
+    yTicks: niceYTicks(yLo, yHi, [40, 70, 100, 120, 140, 160, 180, 210, 250, 300, 350, 400]),
+    gap: 61 * MIN,
+    series: [
+      { id: "g", color: "var(--s1)", label: "讀值", points: past },
+      { color: "var(--muted)", label: "不吃", cls: "dashed", dotFrom: 1, points: v.without },
+      { color: "var(--s2)", label: "吃這餐", cls: "dashed", dotFrom: 1, points: v.line },
+    ],
+    tooltip: (at, hits) => `<div class="muted">${fmtTime(at)}</div><b>${Math.round(hits[0].p.y)}</b> mg/dL`,
+  });
+}
+
+function scheduleTry(step) {
+  clearTimeout(trial.timer);
+  trial.run++; // drop answers for the old input
+  trial.timer = setTimeout(() => (trial.pending = step()), 350);
+}
+
+$("#meal-form").elements.title.addEventListener("input", () => {
+  if (state.editing) return;
+  $("#meal-food").hidden = $("#meal-try").hidden = true;
+  scheduleTry(estimateMeal);
+});
+$("#meal-form").carbs.addEventListener("input", (e) => {
+  if (state.editing) return;
+  trial.typedCarbs = e.target.value !== "";
+  $("#meal-try").hidden = true;
+  // An estimate still waiting must run too, for its breakdown.
+  scheduleTry(trial.timer ? estimateMeal : updateTry);
 });
 
 $("#meal-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
+  // Saving right after typing: take the estimate first, so its carbs are stored.
+  if (trial.timer) {
+    clearTimeout(trial.timer);
+    trial.pending = estimateMeal();
+  }
+  await trial.pending;
   const ts = new Date(f.ts.value).getTime();
   if (!Number.isFinite(ts)) {
     $("#meal-error").textContent = "時間不正確";

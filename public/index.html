@@ -196,6 +196,17 @@
       <label>吃了什麼<input type="text" name="title" required maxlength="200" placeholder="例如：牛肉麵＋燙青菜" autocomplete="off" list="title-suggest"></label>
       <datalist id="title-suggest"></datalist>
       <label>醣類（克，選填）<input type="number" name="carbs" min="0" max="1000" step="0.1" inputmode="decimal"></label>
+      <p class="small food-result" id="meal-food" role="status" hidden></p>
+      <div class="try" id="meal-try" aria-live="polite" hidden>
+        <div id="meal-try-text"></div>
+        <div class="legend" id="meal-try-legend">
+          <span><i style="background:var(--s1)"></i>讀值</span>
+          <span><i class="dash"></i>吃這餐</span>
+          <span><i class="dash muted-dash"></i>不吃</span>
+        </div>
+        <div class="chart" id="meal-try-chart"></div>
+        <p class="fc-warn">研究展示，非醫療用途。試算不會存檔。</p>
+      </div>
       <label>備註<textarea name="note" rows="2" maxlength="2000" placeholder="份量、運動、心情…"></textarea></label>
       <label>照片<input type="file" name="photo" accept="image/*"></label>
       <div class="photo-cur" id="photo-cur" hidden>

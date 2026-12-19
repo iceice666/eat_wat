@@ -101,6 +101,7 @@ export function personalForecast(store: Store, models: Models | null, options: P
       t + shift,
     );
   state.forecast = run(typed ? [...eaten, typed] : eaten);
-  state.without = typed ? run(eaten) : null;
+  // Compared with a 0 g meal at the same time, so both curves come from the same model.
+  state.without = typed ? run([...eaten, { ts: typed.ts, carbs: 0 }]) : null;
   return state;
 }

@@ -265,6 +265,8 @@ async function api(req: Request, url: URL): Promise<Response> {
 
   if (p.startsWith("/api/demo/") && method === "GET") return demoApi(url);
 
+  if (p === "/api/food" && method === "GET") return json(estimateCarbs(url.searchParams.get("text") ?? ""));
+
   // The demo's state shape, computed from the user's own data.
   // `t` looks back to that time; `eat` + `carbs` try out a meal without saving it.
   if (p === "/api/forecast" && method === "GET") {

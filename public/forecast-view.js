@@ -29,6 +29,42 @@ export function forecastView(f) {
   };
 }
 
+const NEAR_PAST = 15 * MIN;
+const NEAR_AHEAD = 5 * MIN; // the server accepts no later meal
+
+/** Whether a meal at `ts` is close enough to `now` to be tried out. */
+export const isNearNow = (ts, now) => ts >= now - NEAR_PAST && ts <= now + NEAR_AHEAD;
+
+/**
+ * What a tried-out meal does, from an /api/forecast answer with `typed`: null (nothing to show),
+ * { reason } when it cannot be forecast, otherwise the rise to the highest forecast point,
+ * the difference from not eating, and the two curves.
+ */
+export function tryView(f) {
+  if (!f || f.reason === NO_MODEL) return null;
+  const last = f.readings[f.readings.length - 1];
+  const eat = f.forecast?.horizons ?? [];
+  const skip = f.without?.horizons ?? [];
+  if (!f.typed || !eat.length || !skip.length || !last) return { reason: f.reason ?? "目前無法試算" };
+  const top = (hs) => hs.reduce((a, b) => (b.point > a.point ? b : a));
+  const curve = (hs) => [{ x: f.t, y: last.mgdl }, ...hs.map((h) => ({ x: f.t + h.minutes * MIN, y: h.point }))];
+  const peak = top(eat);
+  // Rounded first, so the numbers on screen add up.
+  return {
+    reason: null,
+    t: f.t,
+    mgdl: Math.round(last.mgdl),
+    peak: Math.round(peak.point),
+    rise: Math.round(peak.point) - Math.round(last.mgdl),
+    minutes: peak.minutes,
+    extra: Math.round(peak.point) - Math.round(top(skip).point),
+    reach: eat[eat.length - 1].minutes,
+    past: f.readings,
+    line: curve(eat),
+    without: curve(skip),
+  };
+}
+
 /** The day's readings plus the model's recent history (which may start before midnight). */
 export function mergeReadings(day, recent) {
   const byTs = new Map([...recent, ...day].map((r) => [r.ts, r]));
