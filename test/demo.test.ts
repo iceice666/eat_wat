@@ -3,34 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forecast, loadModel } from "../src/forecast.ts";
+import { start } from "./serve.ts";
 
 const MIN = 60_000;
-const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(import.meta.dir, "fixtures");
 const read = (name: string) => JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
 const replay = read("replay.json") as { source: string; readings: [number, number][]; meals: [number, number][] };
-
-async function start(demoDir: string) {
-  const dataDir = mkdtempSync(join(tmpdir(), "eatwat-demo-"));
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const proc = Bun.spawn([process.execPath, "run", "src/server.ts"], {
-    cwd: ROOT,
-    env: { ...process.env, LLU_MOCK: "1", DATA_DIR: dataDir, DEMO_DIR: demoDir, PORT: String(port), HOST: "127.0.0.1", APP_TOKEN: "" },
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  await proc.stdout.getReader().read(); // the first output is the "listening" line
-  return {
-    get: (path: string) => fetch(`http://127.0.0.1:${port}${path}`),
-    async stop() {
-      proc.kill();
-      await proc.exited;
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {} // Windows may still hold the SQLite file for a moment
-    },
-  };
-}
 
 describe("demo API", () => {
   let server: Awaited<ReturnType<typeof start>>;
