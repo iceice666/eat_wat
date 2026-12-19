@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { estimateCarbs } from "../src/food.ts";
+import { estimateCarbs, FOOD_WORDS, keywordEstimator } from "../src/food.ts";
 
 describe("food keywords", () => {
   test("counts, units and drink sugar levels", () => {
@@ -19,5 +19,31 @@ describe("food keywords", () => {
     expect(r.total).toBe(25);
     expect(r.unknown).toEqual(["佛跳牆"]);
     expect(estimateCarbs("").items).toEqual([]);
+  });
+});
+
+describe("food table", () => {
+  test("every keyword resolves to itself, once", () => {
+    expect(new Set(FOOD_WORDS).size).toBe(FOOD_WORDS.length);
+    for (const word of FOOD_WORDS) {
+      const r = estimateCarbs(word);
+      expect([word, r.items.map((i) => [i.name, i.count]), r.unknown]).toEqual([word, [[word, 1]], []]);
+    }
+  });
+
+  test("added foods", () => {
+    const cases: Record<string, number> = {
+      雞腿飯: 90, 廣東粥: 36, 燒餅: 41, 油條: 19, 肉圓: 49, "湯圓5顆": 45, 花生湯圓: 9, 三角飯糰: 40,
+      可頌: 28, 鳳梨酥: 28, "兩個蛋塔": 50, 布丁: 17, 仙草: 11, 洋芋片: 33, 葡萄: 17, 火龍果: 16,
+      地瓜葉: 4, 鹹豆漿: 5, 運動飲料: 42, "啤酒2罐": 58, "豬血糕一支": 38, "三合一咖啡": 15, 紅豆湯: 50,
+    };
+    for (const [text, carbs] of Object.entries(cases)) expect([text, estimateCarbs(text).total]).toEqual([text, carbs]);
+  });
+
+  test("source fields and the estimator interface", async () => {
+    const r = await keywordEstimator("燒餅、白飯、醣 10、佛跳牆");
+    expect(r.source).toBe("keyword");
+    expect(r.items.map((i) => i.basis)).toEqual(["FDA R2700401 51.1g/100g × 80g", "估計", "直接輸入"]);
+    expect(r.unknown).toEqual(["佛跳牆"]);
   });
 });
