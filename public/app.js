@@ -385,8 +385,8 @@ function renderReview(view, readings, from, to) {
   if (view.reason) return;
   $("#review-mae").textContent = view.mae.toFixed(1);
   const versus = view.better
-    ? `比「維持現值」的猜法${view.better > 0 ? "少" : "多"}差 ${Math.abs(view.better).toFixed(1)} mg/dL`
-    : "和「維持現值」的猜法差不多";
+    ? `比維持現值${view.better > 0 ? "少" : "多"} ${Math.abs(view.better).toFixed(1)} mg/dL`
+    : "和維持現值差不多";
   $("#review-vs").textContent = `比較了 ${view.count} 筆，${versus}`;
   $("#review-tiles").innerHTML = [
     ["維持現值平均差", view.hold.toFixed(1), "mg/dL"],

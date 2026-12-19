@@ -70,7 +70,8 @@ const FOODS: Food[] = [
   { words: ["拿鐵"], carbs: 15, unit: "杯" },
   { words: ["黑咖啡", "美式咖啡", "美式", "白開水", "開水", "無糖茶"], carbs: 0, unit: "杯" },
   { words: ["青菜", "蔬菜", "沙拉"], carbs: 8, unit: "份" },
-  { words: ["雞腿", "雞胸", "牛排", "豬排", "魚", "豆腐", "雞蛋", "荷包蛋", "茶葉蛋", "滷蛋"], carbs: 3, unit: "份" },
+  { words: ["豆腐", "雞蛋", "荷包蛋", "茶葉蛋", "滷蛋"], carbs: 3, unit: "份" },
+  guess(["雞胸", "雞胸肉", "雞腿", "雞肉", "牛排", "牛肉", "豬排", "豬肉", "排骨", "魚", "鮭魚", "鮪魚", "蝦", "蝦仁"], "份", 0),
   // 飯、粥、麵
   guess(["雞肉飯", "肉燥飯", "焢肉飯", "爌肉飯"], "碗", 60),
   guess(["排骨飯", "雞腿飯", "燒臘飯", "牛肉飯"], "份", 90),
@@ -238,6 +239,27 @@ function toNumber(text: string): number {
   return (ten ? DIGITS[text[0]!]! : 1) * 10 + (DIGITS[text[ten + 1] ?? ""] ?? 0);
 }
 
+// Words that describe a food without being one: amounts, sizes, sugar and ice,
+// cooking methods, meals and fillers. Stripped before a leftover counts as unknown.
+const MODIFIERS = new RegExp(
+  [
+    "[無半少微全正]糖|正常冰|[去少微多]冰|常溫|[冰熱溫](?:的|$)|^[冰熱溫]",
+    `${COUNT.source}(?:多|半)?`,
+    "特?[大中小](?:碗|個|顆|片|杯|份|根|條|罐|瓶|盤)?",
+    "早餐|午餐|晚餐|宵夜|點心|今天|剛剛|[吃喝]了?|一些|一點|有點",
+    "水煮|清蒸|紅燒|涼拌|[烤煎炸滷蒸煮炒燙拌的了和加跟配與]",
+  ].join("|"),
+  "g",
+);
+
+// Dishes whose name can follow a flavour or filling: 「玉米蛋餅」 is one 蛋餅.
+const DISH = /(?:蛋餅|吐司|土司|三明治|漢堡|飯糰|麵包|沙拉|炒飯)$/;
+
+/** What is left of `text` once modifiers and punctuation are gone. */
+function meaningful(text: string): string {
+  return text.replace(MODIFIERS, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
 export interface FoodItem {
   name: string;
   count: number;
@@ -269,22 +291,52 @@ export function estimateCarbs(input: string): FoodEstimate {
       items.push({ name: "直接輸入", count: 1, unit: "份", carbs: Math.round(Number(direct[1])), basis: "直接輸入" });
       continue;
     }
-    const hit = words.find((w) => part.includes(w.word));
-    if (!hit) {
-      unknown.push(part);
+    // Every keyword in the part, longest first; matched text is blanked so hits never overlap.
+    let left = part;
+    const hits: { word: string; food: Food; at: number }[] = [];
+    for (const { word, food } of words) {
+      for (let at = left.indexOf(word); at >= 0; at = left.indexOf(word)) {
+        hits.push({ word, food, at });
+        left = left.slice(0, at) + "\0".repeat(word.length) + left.slice(at + word.length);
+      }
+    }
+    if (!hits.length) {
+      if (meaningful(part)) unknown.push(part);
       continue;
     }
-    const rest = part.replace(hit.word, " ").replace(/[無半少微全正]糖|去冰|少冰|微冰/g, " "); // 「半糖」 is not half a cup
-    const counted = rest.match(COUNT);
-    const count = counted ? toNumber(counted[1]!) : 1;
-    let each = hit.food.carbs;
-    if (/大/.test(rest)) each *= 1.3;
-    else if (/小/.test(rest)) each *= 0.7;
-    if (hit.food.drink) {
-      if (/無糖/.test(part)) each *= hit.word.includes("珍") ? 0.5 : 0.1;
-      else if (/半糖|少糖|微糖/.test(part)) each *= 0.7;
+    hits.sort((a, b) => a.at - b.at);
+    // gaps[i] is the text before hit i; the last one follows the final hit.
+    const gaps = hits.map((h, i) => part.slice(i ? hits[i - 1]!.at + hits[i - 1]!.word.length : 0, h.at));
+    gaps.push(part.slice(hits.at(-1)!.at + hits.at(-1)!.word.length));
+    unknown.push(...gaps.map(meaningful).filter(Boolean));
+
+    // A food written straight onto a dish name is its filling: not counted on its own.
+    const filling: boolean[] = [];
+    for (let i = hits.length - 2; i >= 0; i--) {
+      const [hit, next] = [hits[i]!, hits[i + 1]!];
+      filling[i] = !gaps[i + 1] && !hit.food.drink && !DISH.test(hit.word) && (filling[i + 1] || DISH.test(next.word));
     }
-    items.push({ name: hit.word, count, unit: hit.food.unit, carbs: Math.round(each * count), basis: hit.food.basis ?? "估計" });
+    // What was written before a filling (a count, a size) belongs to the dish.
+    filling.forEach((_, i) => {
+      if (filling[i]) gaps[i + 1] = gaps[i]!;
+    });
+
+    hits.forEach((hit, i) => {
+      if (filling[i]) return;
+      // A count or size is written before its food, or after the last one.
+      const around = i === hits.length - 1 ? `${gaps[i]} ${gaps[i + 1]}` : gaps[i]!;
+      const rest = around.replace(/[無半少微全正]糖|去冰|少冰|微冰/g, " "); // 「半糖」 is not half a cup
+      const counted = rest.match(COUNT);
+      const count = counted ? toNumber(counted[1]!) : 1;
+      let each = hit.food.carbs;
+      if (/大/.test(rest)) each *= 1.3;
+      else if (/小/.test(rest)) each *= 0.7;
+      if (hit.food.drink) {
+        if (/無糖/.test(part)) each *= hit.word.includes("珍") ? 0.5 : 0.1;
+        else if (/半糖|少糖|微糖/.test(part)) each *= 0.7;
+      }
+      items.push({ name: hit.word, count, unit: hit.food.unit, carbs: Math.round(each * count), basis: hit.food.basis ?? "估計" });
+    });
   }
 
   return { items, total: items.reduce((sum, item) => sum + item.carbs, 0), unknown, source: "keyword" };
