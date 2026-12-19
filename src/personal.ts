@@ -13,6 +13,8 @@ const AHEAD = 120 * MIN; // later readings returned when looking back
 const STALE_AFTER = 30 * MIN;
 const MIN_COVERAGE = 0.5;
 const CLOCK_SLACK = 5 * MIN; // a phone's clock may run ahead of the server's
+const REVIEW_AHEAD = 30; // minutes: the forecast that is compared with what happened
+const MATCH = 7.5 * MIN; // how far the compared reading may be from the forecast time
 
 export interface Models {
   model: Model | null; // null: this server cannot evaluate the model kind
@@ -38,10 +40,44 @@ export function predict(
   };
 }
 
+const NO_MODELS: Models = { model: null, mealModel: null };
+
 export interface PersonalOptions {
   at?: number; // look back: answer as of this UTC time; default now
   typed?: ForecastMeal | null; // a meal being tried out, not stored
   preferMeal?: boolean; // false: base model only
+}
+
+/**
+ * The forecast at the origin `t`, from the readings of the 12 hours up to `t` and
+ * the given meals (those after `t` count as eaten at `t`). All times are UTC ms.
+ */
+function forecastAt(
+  { model, mealModel }: Models,
+  history: readonly ForecastReading[],
+  eaten: readonly ForecastMeal[],
+  t: number,
+  preferMeal: boolean,
+) {
+  // The models read time of day from the UTC fields, so shift to the server's
+  // wall-clock time. One offset for all values keeps the intervals unchanged.
+  const shift = -new Date(t).getTimezoneOffset() * MIN;
+  const readings = history.map((r) => ({ ts: r.ts + shift, mgdl: r.mgdl }));
+  const features = buildFeatures(readings, [], t + shift);
+  // Share of the past 12 hours with a reading.
+  const coverage = features ? features.sequence.filter((step) => step[1]).length / features.sequence.length : null;
+  const usable = !!model && !!features && coverage! >= MIN_COVERAGE;
+  const run = (meals: readonly ForecastMeal[]) =>
+    usable
+      ? predict(
+          model!,
+          preferMeal ? mealModel : null,
+          readings,
+          meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs })),
+          t + shift,
+        )
+      : null;
+  return { coverage, forecast: run(eaten), run };
 }
 
 /**
@@ -76,32 +112,82 @@ export function personalForecast(store: Store, models: Models | null, options: P
   };
   const none = (reason: string) => ({ ...state, reason });
 
-  // The models read time of day from the UTC fields, so shift to the server's
-  // wall-clock time. One offset for all values keeps the intervals unchanged.
-  const shift = t === null ? 0 : -new Date(t).getTimezoneOffset() * MIN;
-  const readings = history.map((r) => ({ ts: r.ts + shift, mgdl: r.mgdl }));
-  const features = t === null ? null : buildFeatures(readings, [], t + shift);
-  if (features) state.coverage = features.sequence.filter((step) => step[1]).length / features.sequence.length;
+  const here = t === null ? null : forecastAt(models ?? NO_MODELS, history, eaten, t, options.preferMeal !== false);
+  state.coverage = here?.coverage ?? null; // reported even without a model
 
   if (!models?.model) return none("伺服器沒有可用的預測模型");
   if (t === null) return none("還沒有血糖讀值");
   if (at - t > STALE_AFTER) return none("最新讀值已超過 30 分鐘，不顯示預測");
-  if (!features || state.coverage! < MIN_COVERAGE) {
+  if (state.coverage === null || state.coverage < MIN_COVERAGE) {
     const percent = Math.floor((state.coverage ?? 0) * 100);
     return none(`特徵不足：過去 12 小時只有 ${percent}% 的時段有讀值，未達一半`);
   }
 
-  const { model, mealModel } = models;
-  const run = (meals: ForecastMeal[]) =>
-    predict(
-      model,
-      options.preferMeal === false ? null : mealModel,
-      readings,
-      meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs })),
-      t + shift,
-    );
-  state.forecast = run(typed ? [...eaten, typed] : eaten);
+  const run = here!.run;
+  state.forecast = typed ? run([...eaten, typed]) : here!.forecast;
   // Compared with a 0 g meal at the same time, so both curves come from the same model.
   state.without = typed ? run([...eaten, { ts: typed.ts, carbs: 0 }]) : null;
   return state;
+}
+
+export interface ReviewPoint {
+  t: number; // forecast origin: a reading time in the asked range, UTC ms
+  x: number; // the forecast time, t + 30 minutes
+  mgdl: number; // reading at t (the "no change" guess)
+  point: number;
+  low: number; // 80% interval
+  high: number;
+  actual: number | null; // nearest reading within 7.5 minutes of x
+}
+
+/**
+ * The 30-minute forecast recomputed after the fact for every reading in [from, to]
+ * (UTC ms), each from only the readings and meals timed at or before it. A meal
+ * logged later with an earlier time is included. Errors are over the points that
+ * have an actual reading; `inside` is the share of those within the interval.
+ */
+export function reviewForecast(
+  store: Store,
+  models: Models | null,
+  from: number,
+  to: number,
+  options: { preferMeal?: boolean } = {},
+) {
+  const rows = store.readings(from - WINDOW, to + REVIEW_AHEAD * MIN + MATCH).map(({ ts, mgdl }) => ({ ts, mgdl }));
+  const meals = store.meals(from - WINDOW, to).map(({ ts, carbs }) => ({ ts, carbs }));
+  const points: ReviewPoint[] = [];
+  let origins = 0;
+  let start = 0; // first row inside the model's window
+  for (let i = 0; i < rows.length && rows[i]!.ts <= to; i++) {
+    const { ts: t, mgdl } = rows[i]!;
+    if (t < from) continue;
+    origins++;
+    if (!models?.model) continue;
+    while (rows[start]!.ts < t - WINDOW) start++;
+    const eaten = meals.filter((m) => m.ts >= t - WINDOW && m.ts <= t);
+    const made = forecastAt(models, rows.slice(start, i + 1), eaten, t, options.preferMeal !== false).forecast;
+    const head = made?.horizons.find((h) => h.minutes === REVIEW_AHEAD);
+    if (!head) continue;
+    const x = t + REVIEW_AHEAD * MIN;
+    let best: ForecastReading | undefined; // on a tie the earlier reading wins
+    for (let j = i + 1; j < rows.length && rows[j]!.ts <= x + MATCH; j++) {
+      const gap = Math.abs(rows[j]!.ts - x);
+      if (gap <= MATCH && (!best || gap < Math.abs(best.ts - x))) best = rows[j];
+    }
+    points.push({ t, x, mgdl, point: head.point, low: head.low, high: head.high, actual: best?.mgdl ?? null });
+  }
+
+  const compared = points.filter((p) => p.actual !== null);
+  const mean = (value: (p: ReviewPoint) => number) =>
+    compared.length ? compared.reduce((sum, p) => sum + value(p), 0) / compared.length : null;
+  return {
+    reason: models?.model ? null : "伺服器沒有可用的預測模型",
+    minutes: REVIEW_AHEAD,
+    origins, // readings in the range, with or without a forecast
+    count: compared.length,
+    mae: mean((p) => Math.abs(p.point - p.actual!)),
+    holdMae: mean((p) => Math.abs(p.mgdl - p.actual!)),
+    inside: mean((p) => (p.actual! >= p.low && p.actual! <= p.high ? 1 : 0)),
+    points,
+  };
 }

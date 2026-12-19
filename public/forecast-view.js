@@ -70,3 +70,33 @@ export function mergeReadings(day, recent) {
   const byTs = new Map([...recent, ...day].map((r) => [r.ts, r]));
   return [...byTs.values()].sort((a, b) => a.ts - b.ts);
 }
+
+/**
+ * The day's look-back from an /api/forecast/review answer: null (nothing to show),
+ * { reason } when nothing can be compared, otherwise the errors and the chart layers.
+ * `better` is how much smaller the error is than guessing "no change" (negative: larger).
+ */
+export function reviewView(r) {
+  if (!r || r.reason === NO_MODEL || !r.origins) return null;
+  if (!r.count) {
+    return {
+      reason: r.points.length
+        ? "還沒有 30 分鐘後的讀值可以比較"
+        : "這天沒有可重算的預測（每個時間點之前 12 小時需有一半以上時段有讀值）",
+    };
+  }
+  // Rounded first, so the numbers on screen add up.
+  const tenth = (v) => Math.round(v * 10) / 10;
+  const mae = tenth(r.mae);
+  const hold = tenth(r.holdMae);
+  return {
+    reason: null,
+    count: r.count,
+    mae,
+    hold,
+    better: tenth(hold - mae),
+    inside: Math.round(r.inside * 100),
+    line: r.points.map((p) => ({ x: p.x, y: p.point, low: p.low, high: p.high })),
+    fan: r.points.map((p) => ({ x: p.x, low: p.low, high: p.high })),
+  };
+}

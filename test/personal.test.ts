@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { openDb, Store } from "../src/db.ts";
 import { forecast, loadModel } from "../src/forecast.ts";
 import type { MealModel } from "../src/mealmodel.ts";
-import { personalForecast, type Models } from "../src/personal.ts";
+import { personalForecast, reviewForecast, type Models } from "../src/personal.ts";
 import { toMinute } from "../src/time.ts";
 import { start } from "./serve.ts";
 
@@ -202,6 +202,85 @@ describe("personalForecast", () => {
   });
 });
 
+describe("reviewForecast", () => {
+  const DAY = 1440 * MIN;
+  const end = utc(replay.readings[400]![0]);
+  const from = end - 12 * 60 * MIN;
+  const models = { model, mealModel };
+
+  test("each point is the forecast that time would have shown, with what happened 30 minutes later", () => {
+    const store = recorded();
+    const review = reviewForecast(store, models, from, end);
+    expect(review.points.length).toBeGreaterThan(20);
+    expect(review.origins).toBe(store.readings(from, end).length);
+    for (const p of review.points) {
+      const then = personalForecast(store, models, { at: p.t });
+      const head = then.forecast!.horizons.find((h) => h.minutes === 30)!;
+      expect([p.x, p.mgdl]).toEqual([p.t + 30 * MIN, then.readings.at(-1)!.mgdl]);
+      expect([p.point, p.low, p.high]).toEqual([head.point, head.low, head.high]);
+      const near = store.readings(p.x - 7.5 * MIN, p.x + 7.5 * MIN);
+      const best = near.sort((a, b) => Math.abs(a.ts - p.x) - Math.abs(b.ts - p.x) || a.ts - b.ts)[0];
+      expect(p.actual).toBe(best?.mgdl ?? null);
+    }
+  });
+
+  test("errors, share inside the interval and the no-change guess", () => {
+    const t = utc(Date.UTC(2026, 0, 10, 12));
+    const store = steps(t, 48);
+    store.upsertReadings([row(t + 15 * MIN, 100), row(t + 30 * MIN, 130)]);
+    // The post-meal model adds 30 mg/dL at 30 minutes, within ±10; the reading at t is 100.
+    store.addMeal(meal(t, 45));
+    const one = reviewForecast(store, models, t, t);
+    expect(one).toMatchObject({ origins: 1, count: 1, mae: 0, holdMae: 30, inside: 1 });
+    expect(one.points[0]).toMatchObject({ t, mgdl: 100, point: 130, low: 120, high: 140, actual: 130 });
+    store.upsertReadings([row(t + 30 * MIN, 145)]);
+    expect(reviewForecast(store, models, t, t)).toMatchObject({ count: 1, mae: 15, holdMae: 45, inside: 0 });
+  });
+
+  test("a reading counts only within 7.5 minutes of the forecast time", () => {
+    const later = (minutes: number) => {
+      const store = steps(T, 48);
+      store.upsertReadings([row(T + minutes * MIN, 120)]);
+      return reviewForecast(store, base, T, T);
+    };
+    for (const minutes of [22.5, 30, 37.5]) expect(later(minutes).count).toBe(1);
+    for (const minutes of [22, 38]) {
+      expect(later(minutes)).toMatchObject({ count: 0, mae: null, holdMae: null, inside: null });
+      expect(later(minutes).points[0]!.actual).toBeNull();
+    }
+  });
+
+  test("changing what comes after t leaves the forecast at t unchanged", () => {
+    const at = utc(replay.readings[380]![0]);
+    const cut = reviewForecast(recorded(), models, from, end).points.filter((p) => p.t <= at);
+    expect(cut.length).toBeGreaterThan(5);
+    const store = recorded();
+    store.upsertReadings(store.readings(at + 1, end + DAY).map((r) => ({ ...r, mgdl: 400 })));
+    store.addMeal(meal(at + 1, 300));
+    for (const m of store.meals(at + 2, end + DAY)) store.deleteMeal(m.id);
+    const changed = reviewForecast(store, models, from, end).points.filter((p) => p.t <= at);
+    const forecasts = (points: typeof cut) => points.map(({ t, mgdl, point, low, high }) => ({ t, mgdl, point, low, high }));
+    expect(forecasts(changed)).toEqual(forecasts(cut));
+    expect(changed.at(-1)!.actual).toBe(400);
+  });
+
+  test("a meal logged afterwards with an earlier time is counted", () => {
+    const store = steps(T, 48);
+    const plain = reviewForecast(store, models, T, T).points[0]!;
+    store.addMeal(meal(T - 20 * MIN, 45));
+    expect(reviewForecast(store, models, T, T).points[0]!.point).not.toBe(plain.point);
+  });
+
+  test("no model, or too little history", () => {
+    const none = reviewForecast(steps(T, 48), null, T - DAY, T);
+    expect(none).toMatchObject({ count: 0, points: [], origins: 48 });
+    expect(none.reason).toContain("模型");
+    // Only the times with at least 24 of the past 48 quarter hours are forecast.
+    expect(reviewForecast(steps(T, 30), base, T - DAY, T)).toMatchObject({ origins: 30, reason: null });
+    expect(reviewForecast(steps(T, 30), base, T - DAY, T).points.length).toBe(7);
+  });
+});
+
 describe("GET /api/forecast", () => {
   const noPolling = { LLU_MOCK: "0", LLU_EMAIL: "", LLU_PASSWORD: "" };
 
@@ -229,7 +308,14 @@ describe("GET /api/forecast", () => {
       expect(back.t).toBe(latest - 60 * MIN);
       expect(back.actual.length).toBeGreaterThan(0);
 
+      const review = await (await server.get(`/api/forecast/review?from=${latest - 120 * MIN}&to=${latest}`)).json();
+      expect(review.origins).toBe(25);
+      expect(review.count).toBe(20); // the last 4 have no reading within 7.5 minutes of 30 minutes later
+
       expect((await server.get("/api/forecast?t=abc")).status).toBe(400);
+      for (const query of ["", `?from=${latest}`, `?from=${latest}&to=${latest - 1}`, `?from=0&to=${latest}`]) {
+        expect((await server.get(`/api/forecast/review${query}`)).status).toBe(400);
+      }
     } finally {
       await server.stop();
     }

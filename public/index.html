@@ -57,6 +57,26 @@
         <div class="chart" id="day-chart"></div>
         <p class="empty-hint" id="day-chart-empty" hidden></p>
       </div>
+      <div class="card chart-card review" id="day-review" hidden>
+        <div class="chart-head">
+          <h2>預測回顧</h2>
+          <span class="muted small">30 分鐘預測對照實際 · mg/dL</span>
+        </div>
+        <p class="fc-reason" id="review-reason" hidden></p>
+        <div id="review-body">
+          <p class="rv-main">這天的預測和實際平均差 <b id="review-mae"></b> mg/dL</p>
+          <p class="rv-vs" id="review-vs"></p>
+          <div class="tiles" id="review-tiles"></div>
+          <div class="legend">
+            <span><i style="background:var(--s1)"></i>實際</span>
+            <span><i class="dash"></i>30 分鐘前的預測</span>
+            <span><i class="fan-key"></i>80% 區間</span>
+          </div>
+          <div class="chart" id="review-chart"></div>
+          <p class="rv-note">事後重算：每個時間點只用當時以前的讀值與餐點。事後補記的餐也會算入，所以可能和當時畫面顯示的不同。「維持現值」是猜 30 分鐘後和當下一樣。</p>
+        </div>
+        <p class="fc-warn">研究展示，非醫療用途</p>
+      </div>
       <h2 class="section-title">這天吃了</h2>
       <div id="day-meals" class="meal-list"></div>
     </section>

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { start } from "./serve.ts";
 
 const path: string = "../public/forecast-view.js"; // plain browser module, no types
-const { forecastView, mergeReadings } = await import(path);
+const { forecastView, mergeReadings, reviewView } = await import(path);
 
 const MIN = 60_000;
 const t = Date.UTC(2026, 0, 1, 12);
@@ -50,4 +50,17 @@ test("a server without model files answers so that the daily view stays as befor
   } finally {
     await server.stop();
   }
+});
+
+test("look-back: errors to one decimal, difference from no change, and nothing to compare", () => {
+  const point = { t, x: t + 30 * MIN, mgdl: 100, point: 110, low: 90, high: 130, actual: 112 };
+  const review = { reason: null, origins: 3, count: 1, mae: 9.96, holdMae: 12.04, inside: 0.806, points: [point] };
+  expect(reviewView(review)).toMatchObject({ reason: null, mae: 10, hold: 12, better: 2, inside: 81, count: 1 });
+  expect(reviewView(review).line).toEqual([{ x: point.x, y: 110, low: 90, high: 130 }]);
+  expect(reviewView({ ...review, mae: 14 }).better).toBe(-2);
+  expect(reviewView({ ...review, count: 0 }).reason).toContain("30 分鐘後");
+  expect(reviewView({ ...review, count: 0, points: [] }).reason).toContain("12 小時");
+  expect(reviewView({ ...review, origins: 0 })).toBeNull();
+  expect(reviewView({ ...review, reason: "伺服器沒有可用的預測模型" })).toBeNull();
+  expect(reviewView(null)).toBeNull();
 });

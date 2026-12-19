@@ -1,6 +1,6 @@
 // eat_wat front end — no build step, no dependencies.
 
-import { forecastView, isNearNow, mergeReadings, tryView } from "./forecast-view.js";
+import { forecastView, reviewView, isNearNow, mergeReadings, tryView } from "./forecast-view.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -35,6 +35,7 @@ const state = {
   dayRange: "near", // chart range while a forecast is shown: "near" | "all"
   dayRequest: 0,
   dayForecast: "", // last /api/forecast answer, to spot changes
+  review: null, // { day, key, answer }: the last /api/forecast/review answer
 };
 
 // ---------- utils ----------
@@ -125,7 +126,8 @@ const hideTip = () => (tip.hidden = true);
  * cfg: { x:[min,max], y:[min,max], xTicks:[{v,label}], yTicks:[n], band:[lo,hi]?, hlines:[{y,cls,label}],
  *        series:[{id,color,label,points:[{x,y}]}], gap: max x-distance to connect, markers:[{x,label,title,onClick}],
  *        tooltip:(x, hits)=>html, endLabels:boolean,
- *        fan:[{x,low,high}] (shaded interval; whiskers on all but the first unless whiskers:false), vlines:[{x,label}] }
+ *        fan:[{x,low,high}] (shaded interval, broken at gaps over fanGap; whiskers on all but the first unless
+ *        whiskers:false), vlines:[{x,label}] }
  *        A series may set cls (extra line class) and dotFrom (draw a dot on each point from that index).
  */
 function drawChart(el, cfg) {
@@ -180,8 +182,16 @@ function drawChart(el, cfg) {
   const lines = svg("g", { "clip-path": `url(#${clip})` }, root);
   if (cfg.fan?.length > 1) {
     const at = (p, v) => `${sx(p.x).toFixed(1)},${sy(v).toFixed(1)}`;
-    const outline = [...cfg.fan.map((p) => at(p, p.high)), ...[...cfg.fan].reverse().map((p) => at(p, p.low))];
-    svg("polygon", { points: outline.join(" "), class: "fan" }, lines);
+    const parts = [[]]; // split where fanGap is set and exceeded
+    for (const p of cfg.fan) {
+      const part = parts[parts.length - 1];
+      if (part.length && p.x - part[part.length - 1].x > (cfg.fanGap ?? Infinity)) parts.push([p]);
+      else part.push(p);
+    }
+    for (const part of parts) {
+      const outline = [...part.map((p) => at(p, p.high)), ...[...part].reverse().map((p) => at(p, p.low))];
+      svg("polygon", { points: outline.join(" "), class: "fan" }, lines);
+    }
     for (const p of cfg.whiskers === false ? [] : cfg.fan.slice(1)) {
       const x = sx(p.x);
       const [top, bottom] = [sy(p.high), sy(p.low)];
@@ -343,6 +353,7 @@ async function loadDay() {
   $("#day-label").textContent = from === today ? `今天 · ${fmtDate(from)}` : fmtDate(from, new Date(from).getFullYear() !== new Date().getFullYear());
   $("#day-next").disabled = from >= today;
   $("#day-picker").value = toLocalInput(from).slice(0, 10);
+  if (state.review?.day !== from) $("#day-review").hidden = true; // another day's numbers
   const [readings, meals, forecast] = await Promise.all([
     api(`/api/readings?from=${from - 30 * MIN}&to=${to + 30 * MIN}`),
     api(`/api/analysis?from=${from}&to=${to}`),
@@ -353,6 +364,67 @@ async function loadDay() {
   const view = forecastView(forecast);
   renderForecast(view);
   renderDay(readings, meals, from, to, view);
+  // Recomputing a whole day takes a second or so: the rest of the page does not wait for it,
+  // and it is asked again only when the data changed (not on a resize or a range switch).
+  const key = JSON.stringify([from, state.status?.readings?.count, readings, meals.map((m) => [m.ts, m.carbs])]);
+  let answer = state.review?.key === key ? state.review.answer : null;
+  if (!answer) {
+    answer = await api(`/api/forecast/review?from=${from}&to=${to}`).catch(() => null);
+    if (request !== state.dayRequest) return;
+    state.review = { day: from, key, answer };
+  }
+  renderReview(reviewView(answer), readings, from, to);
+}
+
+function renderReview(view, readings, from, to) {
+  $("#day-review").hidden = !view;
+  if (!view) return;
+  $("#review-reason").hidden = !view.reason;
+  $("#review-body").hidden = !!view.reason;
+  $("#review-reason").textContent = view.reason ?? "";
+  if (view.reason) return;
+  $("#review-mae").textContent = view.mae.toFixed(1);
+  const versus = view.better
+    ? `比「維持現值」的猜法${view.better > 0 ? "少" : "多"}差 ${Math.abs(view.better).toFixed(1)} mg/dL`
+    : "和「維持現值」的猜法差不多";
+  $("#review-vs").textContent = `比較了 ${view.count} 筆，${versus}`;
+  $("#review-tiles").innerHTML = [
+    ["維持現值平均差", view.hold.toFixed(1), "mg/dL"],
+    ["落在 80% 區間", view.inside, "%"],
+  ]
+    .map(([k, v, u]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}<span class="u">${u}</span></div></div>`)
+    .join("");
+
+  const actual = readings.filter((r) => r.ts >= from && r.ts <= to).map((r) => ({ x: r.ts, y: r.mgdl }));
+  const ys = [...actual.map((p) => p.y), ...view.line.flatMap((p) => [p.low, p.high])];
+  const yLo = Math.min(50, ...ys.map((v) => v - 10));
+  const yHi = Math.max(220, ...ys.map((v) => v + 10));
+  const xTicks = [];
+  for (let h = 0; h <= 24; h += 3) xTicks.push({ v: from + h * 3600_000, label: h === 24 ? "" : `${pad(h)}:00`, minor: h % 6 !== 0 });
+  drawChart($("#review-chart"), {
+    ariaLabel: `${fmtDate(from)} 30 分鐘預測與實際血糖`,
+    x: [from, from + DAY],
+    y: [yLo, yHi],
+    xTicks,
+    yTicks: niceYTicks(yLo, yHi, [40, 70, 100, 140, 180, 250, 300, 350, 400]),
+    band: [70, 180],
+    gap: 31 * MIN,
+    series: [
+      { color: "var(--s1)", label: "實際", points: actual },
+      { color: "var(--s2)", label: "預測", cls: "dashed", points: view.line },
+    ],
+    fan: view.fan,
+    fanGap: 31 * MIN,
+    whiskers: false,
+    tooltip: (x, hits) =>
+      `<div class="muted">${fmtTime(x)}</div>` +
+      hits
+        .map(({ s, p }) => {
+          const range = p.low === undefined ? "" : `（${Math.round(p.low)}–${Math.round(p.high)}）`;
+          return `<div>${s.label} <b>${Math.round(p.y)}</b>${range}</div>`;
+        })
+        .join(""),
+  });
 }
 
 function renderForecast(view) {

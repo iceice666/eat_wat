@@ -10,7 +10,7 @@ import { analyzeMeal, relativeCurve } from "./analysis.ts";
 import { parseLibreViewCsv } from "./csv.ts";
 import { loadModel, type ForecastMeal, type ForecastReading } from "./forecast.ts";
 import { loadMealModel } from "./mealmodel.ts";
-import { personalForecast, predict, type Models } from "./personal.ts";
+import { personalForecast, predict, reviewForecast, type Models } from "./personal.ts";
 import { estimateCarbs } from "./food.ts";
 
 const MIN = 60_000;
@@ -281,6 +281,14 @@ async function api(req: Request, url: URL): Promise<Response> {
         preferMeal: url.searchParams.get("model") !== "base",
       }),
     );
+  }
+
+  // Past 30-minute forecasts of the readings in [from, to], beside what happened.
+  if (p === "/api/forecast/review" && method === "GET") {
+    const from = intParam(url, "from");
+    const to = intParam(url, "to");
+    if (from === null || to === null || to < from || to - from > 48 * 3600_000) return bad("from／to 不正確（最多 48 小時）");
+    return json(reviewForecast(store, await loadModels(), from, to));
   }
 
   if (p === "/api/status" && method === "GET") {
