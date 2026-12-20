@@ -76,3 +76,10 @@ describe("food table", () => {
     expect(r.unknown).toEqual(["佛跳牆"]);
   });
 });
+
+test("a rice ball named after a rice dish is still a rice ball", () => {
+  for (const name of ["雞肉飯糰", "牛肉飯糰", "排骨飯糰"]) {
+    expect(estimateCarbs(name)).toMatchObject({ total: 45, unknown: [] });
+  }
+  expect(estimateCarbs("雞肉飯").total).toBe(60);
+});

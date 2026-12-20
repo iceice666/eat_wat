@@ -295,7 +295,9 @@ export function estimateCarbs(input: string): FoodEstimate {
     let left = part;
     const hits: { word: string; food: Food; at: number }[] = [];
     for (const { word, food } of words) {
-      for (let at = left.indexOf(word); at >= 0; at = left.indexOf(word)) {
+      for (let at = left.indexOf(word); at >= 0; at = left.indexOf(word, at + 1)) {
+        // 「雞肉飯糰」 is a 飯糰 with a filling, not 雞肉飯.
+        if (word.endsWith("飯") && left[at + word.length] === "糰") continue;
         hits.push({ word, food, at });
         left = left.slice(0, at) + "\0".repeat(word.length) + left.slice(at + word.length);
       }
