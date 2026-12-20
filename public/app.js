@@ -438,7 +438,8 @@ function renderForecast(view) {
     return;
   }
   const { head } = view;
-  card.innerHTML = `<div class="fc-k">${head.minutes} 分鐘後大約</div>
+  // A clock time: the minutes count from the last reading, which may be old.
+  card.innerHTML = `<div class="fc-k">${fmtTime(view.t + head.minutes * MIN)} 大約</div>
     <div class="fc-main"><b>${Math.round(head.point)}</b><span class="muted small">mg/dL</span><span class="fc-trend">${DEMO_TREND[view.trend] ?? ""}</span></div>
     <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · 80% 區間 ${Math.round(head.low)}–${Math.round(head.high)}</p>${warn}`;
 }
@@ -598,6 +599,7 @@ $("#d-delete").addEventListener("click", async () => {
   if (!confirm(`刪除「${m.title}」？`)) return;
   await api(`/api/meals/${m.id}`, { method: "DELETE" });
   state.slots.delete(m.id);
+  state.review = null;
   $("#detail-dialog").close();
   reloadCurrent();
 });
@@ -640,31 +642,39 @@ $("#meal-form").ts.addEventListener("change", (e) => {
 
 // ---------- trying out a meal before eating it (new records only; nothing is stored) ----------
 
-const trial = { run: 0, timer: null, pending: null, typedCarbs: false };
+// `form` counts openings of the dialog, `text` edits of the description, `run` previews.
+// `unread`: the description changed and its estimate is not on screen yet.
+const trial = { form: 0, text: 0, run: 0, timer: null, step: null, estimate: null, unread: false, typedCarbs: false };
 
 function resetTry() {
   clearTimeout(trial.timer);
-  Object.assign(trial, { run: trial.run + 1, timer: null, pending: null, typedCarbs: false });
+  Object.assign(trial, { form: trial.form + 1, text: trial.text + 1, run: trial.run + 1 });
+  Object.assign(trial, { timer: null, step: null, estimate: null, unread: false, typedCarbs: false });
   $("#meal-food").hidden = $("#meal-try").hidden = true;
+  $("#meal-save").disabled = false;
 }
 
 /** Keyword estimate of the description; fills the carbs field unless the user typed there. */
 async function estimateMeal() {
-  trial.timer = null;
   const f = $("#meal-form");
   const text = f.elements.title.value.trim();
-  const run = trial.run;
+  const asked = trial.text;
   const r = text ? await api(`/api/food?text=${encodeURIComponent(text)}`).catch(() => null) : null;
-  if (run !== trial.run) return;
-  if (!trial.typedCarbs) f.carbs.value = r?.items.length ? r.total : "";
+  if (asked !== trial.text) return null;
+  // Nothing but zeros beside words it cannot read says nothing about the meal.
+  const usable = !!r?.items.length && (r.total > 0 || !r.unknown.length);
+  if (!trial.typedCarbs) f.carbs.value = usable ? r.total : "";
+  trial.unread = false;
   const el = $("#meal-food");
   el.hidden = !r;
   if (r) {
     const known = r.items.map((i) => `${i.name} ×${i.count}${i.unit}＝${i.carbs}g`).join("、");
-    const unknown = r.unknown.length ? `認不出「${r.unknown.join("」「")}」，請把它的醣類加進上面的欄位。` : "";
-    el.textContent = `${known ? `估算：${known}；合計 ${r.total}g（可改）。` : ""}${unknown}`;
+    const ask = usable ? "請把它的醣類加進上面的欄位" : "請自己填整餐的醣類";
+    const unknown = r.unknown.length ? `認不出「${r.unknown.join("」「")}」，${ask}。` : "";
+    el.textContent = `${usable ? `估算：${known}；合計 ${r.total}g（可改）。` : ""}${unknown}`;
   }
-  await updateTry();
+  updateTry(); // not awaited: saving needs the carbs, not the preview
+  return r;
 }
 
 async function updateTry() {
@@ -692,7 +702,7 @@ function renderTry(v, carbs) {
     return;
   }
   const head = v.rise > 0 ? `<b>+${v.rise}</b><span class="muted small">mg/dL</span>` : `<b>不上升</b>`;
-  const when = v.rise > 0 ? `約 ${v.minutes} 分鐘後到 ${v.peak}` : `預估不高於現在的 ${v.mgdl}`;
+  const when = v.rise > 0 ? `約 ${fmtTime(v.t + v.minutes * MIN)} 到 ${v.peak}` : `預估不高於現在的 ${v.mgdl}`;
   const extra = Math.abs(v.extra) <= 2 ? "和不吃差不多" : `比不吃${v.extra > 0 ? "多" : "少"} ${Math.abs(v.extra)}`;
   $("#meal-try-text").innerHTML = `<div class="fc-k">吃下 ${fmtN(carbs)}g 醣類，預估最高上升</div>
     <div class="fc-main">${head}</div>
@@ -722,15 +732,25 @@ function renderTry(v, carbs) {
   });
 }
 
+function runStep() {
+  clearTimeout(trial.timer);
+  trial.timer = null;
+  if (trial.step === estimateMeal) trial.estimate = estimateMeal();
+  else updateTry();
+}
+
 function scheduleTry(step) {
   clearTimeout(trial.timer);
-  trial.run++; // drop answers for the old input
-  trial.timer = setTimeout(() => (trial.pending = step()), 350);
+  trial.run++; // drop previews of the old input
+  trial.step = step;
+  trial.timer = setTimeout(runStep, 350);
 }
 
 $("#meal-form").elements.title.addEventListener("input", () => {
   if (state.editing) return;
   $("#meal-food").hidden = $("#meal-try").hidden = true;
+  trial.text++; // drop the estimate of the old text
+  trial.unread = true;
   scheduleTry(estimateMeal);
 });
 $("#meal-form").carbs.addEventListener("input", (e) => {
@@ -738,21 +758,31 @@ $("#meal-form").carbs.addEventListener("input", (e) => {
   trial.typedCarbs = e.target.value !== "";
   $("#meal-try").hidden = true;
   // An estimate still waiting must run too, for its breakdown.
-  scheduleTry(trial.timer ? estimateMeal : updateTry);
+  scheduleTry(trial.timer && trial.step === estimateMeal ? estimateMeal : updateTry);
 });
 
 $("#meal-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
+  const btn = $("#meal-save");
+  if (btn.disabled) return;
+  btn.disabled = true; // before any await, so one meal is saved once
+  const form = trial.form;
+  const cancelled = () => form !== trial.form || !$("#meal-dialog").open;
   // Saving right after typing: take the estimate first, so its carbs are stored.
-  if (trial.timer) {
-    clearTimeout(trial.timer);
-    trial.pending = estimateMeal();
+  const unread = trial.unread;
+  if (trial.timer && trial.step === estimateMeal) runStep();
+  const estimate = await trial.estimate;
+  if (cancelled()) return;
+  // Its warning about unread words was not on screen yet: show it before saving.
+  if (unread && estimate?.unknown.length && !trial.typedCarbs) {
+    btn.disabled = false;
+    return;
   }
-  await trial.pending;
   const ts = new Date(f.ts.value).getTime();
   if (!Number.isFinite(ts)) {
     $("#meal-error").textContent = "時間不正確";
+    btn.disabled = false;
     return;
   }
   const fd = new FormData();
@@ -763,19 +793,18 @@ $("#meal-form").addEventListener("submit", async (e) => {
   fd.set("note", f.note.value);
   if (f.photo.files[0]) fd.set("photo", f.photo.files[0]);
   if (f.removePhoto.checked) fd.set("removePhoto", "1");
-  const btn = $("#meal-save");
-  btn.disabled = true;
   try {
     const path = state.editing ? `/api/meals/${state.editing.id}` : "/api/meals";
     await api(path, { method: state.editing ? "PUT" : "POST", body: fd });
     $("#meal-dialog").close();
     state.day = startOfDay(ts);
+    state.review = null; // an earlier meal also changes later days
     loadSuggestions();
     reloadCurrent();
   } catch (err) {
     $("#meal-error").textContent = err.message;
   } finally {
-    btn.disabled = false;
+    if (form === trial.form) btn.disabled = false;
   }
 });
 
