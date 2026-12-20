@@ -6,6 +6,7 @@
     <cloud-backup>
         <exclude domain="sharedpref" path="secure.xml" />
         <exclude domain="file" path="photos/" />
+        <exclude domain="file" path="model-demo/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="secure.xml" />

@@ -29,16 +29,21 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 data class ChartPoint(val x: Double, val y: Double)
-data class ChartSeries(val color: Color, val label: String, val points: List<ChartPoint>)
+/** [dashed] draws a dashed line; [dotFrom] draws a dot on every point from that index on. */
+data class ChartSeries(val color: Color, val label: String, val points: List<ChartPoint>, val dashed: Boolean = false, val dotFrom: Int? = null)
 data class ChartMarker(val x: Double, val label: String, val onClick: (() -> Unit)? = null)
 data class XTick(val x: Double, val label: String, val minor: Boolean = false)
 data class HLine(val y: Double, val label: String? = null, val dashed: Boolean = true)
 data class Hit(val series: ChartSeries, val point: ChartPoint)
+/** One point of a shaded interval. */
+data class FanPoint(val x: Double, val low: Double, val high: Double)
+data class VLine(val x: Double, val label: String)
 
 /**
  * Line chart with optional target band, meal pins and a scrub crosshair.
  * Lines break where consecutive points are more than [gap] apart.
  * Tap a pin to open it; touch or drag anywhere else to read values.
+ * [fan] shades an interval in [fanColor], with whiskers on all but its first point.
  */
 @Composable
 fun LineChart(
@@ -54,6 +59,9 @@ fun LineChart(
     hlines: List<HLine> = emptyList(),
     markers: List<ChartMarker> = emptyList(),
     endLabels: Boolean = false,
+    fan: List<FanPoint> = emptyList(),
+    fanColor: Color = Color.Unspecified,
+    vlines: List<VLine> = emptyList(),
 ) {
     val viz = LocalViz.current
     val tm = rememberTextMeasurer()
@@ -125,7 +133,31 @@ fun LineChart(
             }
         }
 
+        for (v in vlines) {
+            val x = sx(v.x)
+            if (x < ml - 1 || x > ml + iw + 1) continue
+            drawLine(viz.axisText, Offset(x, mt), Offset(x, mt + ih), 1.dp.toPx())
+            val t = tm.measure(v.label, inkStyle)
+            drawText(t, topLeft = Offset(x + 4.dp.toPx(), mt + ih - t.size.height - 3.dp.toPx()))
+        }
+
         clipRect(ml, mt - 4.dp.toPx(), ml + iw, mt + ih + 4.dp.toPx()) {
+            if (fan.size > 1) {
+                val c = if (fanColor == Color.Unspecified) viz.series[1] else fanColor
+                val outline = Path()
+                fan.forEachIndexed { i, p -> if (i == 0) outline.moveTo(sx(p.x), sy(p.high)) else outline.lineTo(sx(p.x), sy(p.high)) }
+                for (p in fan.asReversed()) outline.lineTo(sx(p.x), sy(p.low))
+                outline.close()
+                drawPath(outline, c.copy(alpha = 0.16f))
+                val w = 5.dp.toPx()
+                for (p in fan.drop(1)) {
+                    val x = sx(p.x)
+                    val stroke = 1.5.dp.toPx()
+                    drawLine(c, Offset(x, sy(p.high)), Offset(x, sy(p.low)), stroke)
+                    drawLine(c, Offset(x - w, sy(p.high)), Offset(x + w, sy(p.high)), stroke)
+                    drawLine(c, Offset(x - w, sy(p.low)), Offset(x + w, sy(p.low)), stroke)
+                }
+            }
             for (s in series) {
                 val path = Path()
                 var prev: ChartPoint? = null
@@ -136,7 +168,14 @@ fun LineChart(
                     if ((a == null || p.x - a.x > gap) && (b == null || b.x - p.x > gap)) drawCircle(s.color, 2.5.dp.toPx(), Offset(sx(p.x), sy(p.y)))
                     prev = p
                 }
-                drawPath(path, s.color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(
+                    path, s.color,
+                    style = Stroke(
+                        2.dp.toPx(), cap = if (s.dashed) StrokeCap.Butt else StrokeCap.Round, join = StrokeJoin.Round,
+                        pathEffect = if (s.dashed) PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null,
+                    ),
+                )
+                s.dotFrom?.let { from -> for (p in s.points.drop(from)) drawCircle(s.color, 3.5.dp.toPx(), Offset(sx(p.x), sy(p.y))) }
             }
         }
 

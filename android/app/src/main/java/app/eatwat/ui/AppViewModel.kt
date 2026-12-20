@@ -7,14 +7,25 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.eatwat.core.CurvePoint
 import app.eatwat.core.DAY_MS
+import app.eatwat.core.FORECAST_HISTORY_MS
+import app.eatwat.core.ForecastMeal
+import app.eatwat.core.ForecastModel
+import app.eatwat.core.ForecastReading
+import app.eatwat.core.HOUR_MS
+import app.eatwat.core.MealModel
+import app.eatwat.core.Prediction
 import app.eatwat.core.MIN_MS
 import app.eatwat.core.MealResponse
 import app.eatwat.core.Point
 import app.eatwat.core.Reading
 import app.eatwat.core.analyzeMeal
 import app.eatwat.core.parseLibreViewCsv
+import app.eatwat.core.predict
+import app.eatwat.core.wallClock
 import app.eatwat.core.relativeCurve
 import app.eatwat.data.Db
+import app.eatwat.data.DemoInfo
+import app.eatwat.data.DemoStore
 import app.eatwat.data.Meal
 import app.eatwat.data.Photos
 import app.eatwat.data.ReadingStats
@@ -48,6 +59,15 @@ data class SyncStatus(
     val timeWarning: String? = null,
 )
 
+/**
+ * Forecast from the user's own latest reading. [t] is a real epoch time.
+ * [prediction] is null when the reading is older than [FRESH_MS] ([stale]) or the model has no answer.
+ */
+data class OwnForecast(val t: Long, val mgdl: Double, val prediction: Prediction?, val stale: Boolean, val mealsWithoutCarbs: Int)
+
+/** A forecast needs a recent reading; background sync runs every 15 minutes. */
+const val FRESH_MS = 20 * MIN_MS
+
 enum class SortKey { TIME, TITLE, CARBS, DELTA, TO_PEAK, DELTA2H, IAUC }
 
 data class UiState(
@@ -68,6 +88,8 @@ data class UiState(
     val syncing: Boolean = false,
     val message: String? = null,
     val loaded: Boolean = false,
+    val demo: DemoInfo? = null,
+    val own: OwnForecast? = null,
 )
 
 const val MAX_SLOTS = 8
@@ -86,7 +108,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         syncState.prefs.registerOnSharedPreferenceChangeListener(prefListener)
-        refreshAll()
+        // Also the first load: the flow starts with its current value.
+        viewModelScope.launch { DemoStore.version.collect { refreshAll() } }
     }
 
     override fun onCleared() {
@@ -100,6 +123,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val others = db.meals(m.ts - 180 * MIN_MS, m.ts + 180 * MIN_MS).filter { it.id != m.id }.map { it.ts }
         val r = analyzeMeal(m.ts, pts, others, now)
         return MealRow(m, r, relativeCurve(m.ts, pts, r.baseline))
+    }
+
+    private fun ownForecast(model: ForecastModel, mealModel: MealModel?, latest: Reading, now: Long): OwnForecast {
+        if (now - latest.ts > FRESH_MS) return OwnForecast(latest.ts, latest.mgdl, null, true, 0)
+        // The model reads time of day from local wall-clock time, so every time is shifted into the phone's zone.
+        val from = latest.ts - FORECAST_HISTORY_MS
+        val readings = db.readings(from, latest.ts).map { ForecastReading(wallClock(it.ts, zone), it.mgdl) }
+        val meals = db.meals(from, latest.ts)
+        val p = predict(model, mealModel, true, readings, meals.map { ForecastMeal(wallClock(it.ts, zone), it.carbs) }, wallClock(latest.ts, zone))
+        return OwnForecast(latest.ts, latest.mgdl, p, false, meals.count { it.carbs == null && it.ts > latest.ts - 2 * HOUR_MS })
     }
 
     fun refreshAll() {
@@ -117,13 +150,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     slots = analysis.filter { it.response.delta != null && it.response.baseline != null && !it.inProgress }
                         .sortedByDescending { it.response.delta }.take(3).mapIndexed { i, r -> r.meal.id to i }.toMap()
                 }
+                val latest = db.latestReading()
+                val demo = DemoStore.load(ctx)
+                val own = demo?.let { dm -> dm.model?.let { model -> latest?.let { ownForecast(model, dm.mealModel, it, now) } } }
                 s.copy(
                     loaded = true,
+                    demo = DemoStore.info(ctx),
+                    own = own,
                     dayReadings = db.readings(from - 30 * MIN_MS, to + 30 * MIN_MS),
                     dayMeals = db.meals(from, to).map { analyze(it, now) },
                     analysis = analysis,
                     slots = slots,
-                    latest = db.latestReading(),
+                    latest = latest,
                     stats = db.readingStats(),
                     titles = db.recentTitles(),
                     status = SyncStatus(
@@ -222,6 +260,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setMock(on: Boolean) {
         syncState.mock = on
         refreshAll()
+    }
+
+    fun importDemo(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            toast(withContext(Dispatchers.IO) { DemoStore.import(ctx, uris) }) // a successful import also refreshes
+        }
+    }
+
+    fun clearDemo() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { DemoStore.clear(ctx) }
+            toast("已移除預測模型檔案")
+        }
     }
 
     fun importCsv(uri: Uri) {

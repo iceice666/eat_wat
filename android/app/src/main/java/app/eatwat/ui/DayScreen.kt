@@ -52,6 +52,8 @@ fun DayScreen(s: UiState, vm: AppViewModel, padding: PaddingValues, onOpenMeal: 
     val inDay = s.dayReadings.filter { it.ts in from until to }.map { it.mgdl }
     val meals = s.dayMeals.sortedBy { it.meal.ts }
     val viz = LocalViz.current
+    val own = s.own?.takeIf { s.day == today }
+    val ownP = own?.prediction
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 88.dp),
@@ -84,7 +86,7 @@ fun DayScreen(s: UiState, vm: AppViewModel, padding: PaddingValues, onOpenMeal: 
                     Spacer(Modifier.width(8.dp))
                     Text("mg/dL · 目標 70–180", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                val ys = s.dayReadings.map { it.mgdl }
+                val ys = s.dayReadings.map { it.mgdl } + forecastValues(ownP)
                 val yLo = minOf(50.0, (ys.minOrNull() ?: 60.0) - 10)
                 val yHi = maxOf(220.0, (ys.maxOrNull() ?: 0.0) + 20)
                 LineChart(
@@ -95,9 +97,13 @@ fun DayScreen(s: UiState, vm: AppViewModel, padding: PaddingValues, onOpenMeal: 
                     yTicks = Y_TICKS.filter { it in yLo..yHi },
                     band = 70.0 to 180.0,
                     gap = 31.0 * MIN_MS,
-                    series = listOf(ChartSeries(viz.series[0], "血糖", s.dayReadings.map { ChartPoint(it.ts.toDouble(), it.mgdl) })),
+                    series = listOf(ChartSeries(viz.series[0], "血糖", s.dayReadings.map { ChartPoint(it.ts.toDouble(), it.mgdl) })) +
+                        listOfNotNull(own?.let { o -> o.prediction?.let { forecastSeries(o.t, o.mgdl, it, viz.series[1]) } }),
+                    fan = own?.let { o -> o.prediction?.let { forecastFan(o.t, o.mgdl, it) } }.orEmpty(),
                     markers = meals.mapIndexed { i, m -> ChartMarker(m.meal.ts.toDouble(), "${i + 1}") { onOpenMeal(m.meal.id) } },
-                    tooltip = { x, hits -> listOf(fmtTime(x.toLong()), "${fmtN(hits.first().point.y)} mg/dL") },
+                    tooltip = { x, hits ->
+                        listOf(fmtTime(x.toLong())) + hits.map { if (it.series.label == "血糖") "${fmtN(it.point.y)} mg/dL" else "${it.series.label} ${fmtN(it.point.y)}" }
+                    },
                 )
                 if (s.dayReadings.isEmpty()) {
                     Text(
@@ -108,6 +114,7 @@ fun DayScreen(s: UiState, vm: AppViewModel, padding: PaddingValues, onOpenMeal: 
                 }
             }
         }
+        if (own != null) item { OwnForecastCard(own) }
         item { Text("這天吃了", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
         if (meals.isEmpty()) item {
             Text("還沒有紀錄。按右下角「＋」記錄。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
@@ -175,5 +182,41 @@ fun MealListItem(n: Int, m: MealRow, onClick: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OwnForecastCard(f: OwnForecast) {
+    val p = f.prediction
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("血糖預測", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            p?.let { Chip("30 分鐘趨勢 ${it.trend.label}") }
+        }
+        ResearchNote()
+        when {
+            f.stale -> Text(
+                "最新讀值是 ${ago(f.t)}，太舊了，無法預測。同步後會更新。",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+            )
+            p == null -> Text(
+                "這個時間點沒有預測。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+            )
+            else -> {
+                Text(
+                    "從 ${fmtTime(f.t)} 的 ${fmtN(f.mgdl)} 起算 · ${modelName(p)}",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
+                )
+                ForecastTiles(p.horizons)
+            }
+        }
+        Text(
+            buildString {
+                append("模型用研究資料訓練，沒有用你的資料驗證過，不要拿來決定用藥。")
+                if (f.mealsWithoutCarbs > 0) append("近 2 小時有 ${f.mealsWithoutCarbs} 餐沒填醣類，以 0 g 計算。")
+            },
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }

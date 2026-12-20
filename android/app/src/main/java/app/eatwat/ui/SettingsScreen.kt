@@ -54,6 +54,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
     var email by rememberSaveable(st.email) { mutableStateOf(st.email) }
     var password by rememberSaveable { mutableStateOf("") }
     val csvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importCsv) }
+    val demoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.importDemo(uris) }
     val pm = remember { ctx.getSystemService(PowerManager::class.java) }
     val batteryExempt = pm.isIgnoringBatteryOptimizations(ctx.packageName)
 
@@ -125,6 +126,32 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
                 )
                 OutlinedButton(onClick = { csvPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) { Text("選擇 CSV 檔") }
+            }
+        }
+        item {
+            SectionCard {
+                Text("血糖預測模型", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "$RESEARCH_NOTE。匯入 GlucoGuard 匯出的 model.json，「每日」會顯示從最新讀值起算的預測；" +
+                        "再加上 replay.json 會出現「預測展示」分頁，重播一段固定紀錄。meal.json（餐後模型）可選。" +
+                        "可以一次選多個檔案，App 依內容判斷是哪一個。檔案只存在這支手機。",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
+                )
+                val d = s.demo
+                val modelText = d?.let { info ->
+                    info.kind?.let { kind ->
+                        if (info.canForecast) "LSTM" + (if (info.hasMealModel) " + 餐後模型" else "") else "$kind（App 不支援，只能看重播讀值）"
+                    }
+                } ?: "未匯入"
+                KV("模型", modelText, warn = d != null && d.kind != null && !d.canForecast)
+                KV("重播紀錄", d?.takeIf { it.hasReplay }?.let { it.source.orEmpty().ifEmpty { "未註明出處" } + if (it.replayReadings > 0) "，${it.replayReadings} 筆" else "" } ?: "未匯入")
+                Row(Modifier.padding(top = 8.dp)) {
+                    OutlinedButton(onClick = { demoPicker.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text("選擇檔案") }
+                    if (d != null) {
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = vm::clearDemo) { Text("移除") }
+                    }
+                }
             }
         }
         item {

@@ -48,6 +48,8 @@ import app.eatwat.data.SyncRunner
 import app.eatwat.ui.AnalysisScreen
 import app.eatwat.ui.AppViewModel
 import app.eatwat.ui.DayScreen
+import app.eatwat.ui.DemoScreen
+import app.eatwat.ui.DemoViewModel
 import app.eatwat.ui.EatWatTheme
 import app.eatwat.ui.LocalViz
 import app.eatwat.ui.MealDetailSheet
@@ -66,25 +68,30 @@ class EatWatApp : Application() {
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
+    private val demoVm: DemoViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { EatWatTheme { AppRoot(vm) } }
+        setContent { EatWatTheme { AppRoot(vm, demoVm) } }
     }
 }
 
-private enum class Tab(val label: String) { DAY("每日"), ANALYSIS("分析"), SETTINGS("設定") }
+private enum class Tab(val label: String) { DAY("每日"), ANALYSIS("分析"), DEMO("預測展示"), SETTINGS("設定") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppRoot(vm: AppViewModel) {
+private fun AppRoot(vm: AppViewModel, demoVm: DemoViewModel) {
     val s by vm.ui.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.DAY) }
     var editing by remember { mutableStateOf<Meal?>(null) }
     var creating by remember { mutableStateOf(false) }
     var detailId by rememberSaveable { mutableStateOf<Long?>(null) }
     val snack = remember { SnackbarHostState() }
+    // The demo tab appears once model.json and replay.json are imported.
+    val showDemo = s.demo?.showTab == true
+    if (tab == Tab.DEMO && s.loaded && !showDemo) tab = Tab.DAY
+    val tabs = Tab.entries.filter { it != Tab.DEMO || showDemo }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refreshAll() }
     LaunchedEffect(s.message) {
@@ -103,13 +110,13 @@ private fun AppRoot(vm: AppViewModel) {
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { TopTitle(s) },
+                title = { TopTitle(s, replay = tab == Tab.DEMO) },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                Tab.entries.forEach { t ->
+                tabs.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t, onClick = { tab = t },
                         icon = { Text(t.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp)) },
@@ -118,13 +125,14 @@ private fun AppRoot(vm: AppViewModel) {
             }
         },
         floatingActionButton = {
-            if (tab != Tab.SETTINGS) ExtendedFloatingActionButton(onClick = { creating = true }) { Text("＋ 記錄飲食", fontWeight = FontWeight.Bold) }
+            if (tab == Tab.DAY || tab == Tab.ANALYSIS) ExtendedFloatingActionButton(onClick = { creating = true }) { Text("＋ 記錄飲食", fontWeight = FontWeight.Bold) }
         },
         snackbarHost = { SnackbarHost(snack) },
     ) { padding ->
         when (tab) {
             Tab.DAY -> DayScreen(s, vm, padding) { detailId = it }
             Tab.ANALYSIS -> AnalysisScreen(s, vm, padding) { detailId = it }
+            Tab.DEMO -> DemoScreen(demoVm, padding)
             Tab.SETTINGS -> SettingsScreen(s, vm, padding)
         }
     }
@@ -151,7 +159,7 @@ private fun AppRoot(vm: AppViewModel) {
 }
 
 @Composable
-private fun TopTitle(s: UiState) {
+private fun TopTitle(s: UiState, replay: Boolean) {
     val st = s.status
     val dot = when {
         st.paused -> Color(0xFFD03B3B)
@@ -163,7 +171,9 @@ private fun TopTitle(s: UiState) {
         Text("吃了什麼", fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Spacer(Modifier.width(14.dp))
         val latest = s.latest
-        if (latest != null) {
+        // The header shows the user's own latest reading; keep it away from replayed data.
+        if (replay) Text("重播中", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else if (latest != null) {
             val stale = System.currentTimeMillis() - latest.ts > 20 * MIN_MS
             Text(
                 "${latest.mgdl.toInt()} ${trendArrow(latest.trend)}".trim(), fontWeight = FontWeight.Bold, fontSize = 18.sp,
@@ -171,8 +181,10 @@ private fun TopTitle(s: UiState) {
             )
             Text(" ${ago(latest.ts)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else Text("—", fontSize = 18.sp)
-        Spacer(Modifier.width(10.dp))
-        androidx.compose.foundation.layout.Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
+        if (!replay) {
+            Spacer(Modifier.width(10.dp))
+            androidx.compose.foundation.layout.Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
+        }
     }
 }
 
