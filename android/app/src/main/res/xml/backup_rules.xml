@@ -3,4 +3,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="secure.xml" />
     <exclude domain="file" path="photos/" />
+    <exclude domain="file" path="model-demo/" />
 </full-backup-content>
