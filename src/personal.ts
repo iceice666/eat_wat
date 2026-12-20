@@ -1,7 +1,7 @@
 // Forecast from the user's own readings and meals, in the same shape as the
 // demo replay. Nothing is written to the database.
 
-import { CALIB_WINDOW, offsetFrom, pastResiduals } from "./calibrate.ts";
+import { CALIB_WINDOW, SPACING, offsetFrom, pastResiduals } from "./calibrate.ts";
 import type { Store } from "./db.ts";
 import { HORIZONS, buildFeatures, evaluate, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
 import { mealForecast, type MealModel } from "./mealmodel.ts";
@@ -24,6 +24,9 @@ const LOOKBACK = CALIB_WINDOW + WINDOW + 2 * HOUR;
 // The sensor measures 40 to 500 mg/dL; a value at either end only says "beyond this".
 const SENSOR_LOW = 40;
 const SENSOR_HIGH = 500;
+// Grams assumed for a logged meal without carbs. Offline, with held-out subjects,
+// a flat 30 g had a smaller error after meals than 0 g.
+const UNKNOWN_CARBS = 30;
 
 const saturated = (mgdl: number) => mgdl <= SENSOR_LOW || mgdl >= SENSOR_HIGH;
 
@@ -114,7 +117,7 @@ function forecastAt(
           model!,
           preferMeal ? mealModel : null,
           readings,
-          meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs })),
+          meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs ?? UNKNOWN_CARBS })),
           t + shift,
           stack,
         )
@@ -176,7 +179,9 @@ export function personalForecast(store: Store, models: Models | null, options: P
   const t = store.latestReading(at)?.ts ?? null;
   const end = t ?? at;
   const history = store.readings(end - WINDOW, end).map(({ ts, mgdl }) => ({ ts, mgdl }));
-  const eaten = store.meals(end - WINDOW, at).map(({ ts, carbs }) => ({ ts, carbs }));
+  // Live, a meal just saved from a phone with a fast clock counts too.
+  const until = options.at === undefined ? at + CLOCK_SLACK : at;
+  const eaten = store.meals(end - WINDOW, until).map(({ ts, carbs }) => ({ ts, carbs }));
   const state = {
     t,
     next: t === null ? null : (store.nextReading(t)?.ts ?? null),
@@ -239,11 +244,11 @@ export interface ReviewPoint {
 }
 
 /**
- * The 30-minute forecast recomputed after the fact for every reading in [from, to]
- * (UTC ms), each from only the readings and meals timed at or before it. A meal
- * logged later with an earlier time is included. Trend-model points carry the
- * personal error correction as of t. Errors are over the points that
- * have an actual reading; `inside` is the share of those within the interval.
+ * The 30-minute forecast recomputed after the fact for one reading per 15 minutes
+ * in [from, to] (UTC ms), so dense data does not stall the server; each from only
+ * the readings and meals timed at or before it. A meal logged later with an earlier
+ * time is included. Trend-model points carry the personal error correction as of t.
+ * Errors are over the points that have an actual reading; `inside` is the share of those within the interval.
  */
 export function reviewForecast(
   store: Store,
@@ -258,10 +263,13 @@ export function reviewForecast(
   const points: ReviewPoint[] = [];
   let origins = 0;
   let start = 0; // first row inside the model's window
+  let slot = -1;
   for (let i = 0; i < rows.length && rows[i]!.ts <= to; i++) {
     const { ts: t, mgdl } = rows[i]!;
     if (t < from) continue;
     origins++;
+    if (Math.floor(t / SPACING) === slot) continue;
+    slot = Math.floor(t / SPACING);
     if (!models?.model || wrongTime || saturated(mgdl)) continue;
     while (rows[start]!.ts < t - WINDOW) start++;
     const eaten = meals.filter((m) => m.ts >= t - WINDOW && m.ts <= t);

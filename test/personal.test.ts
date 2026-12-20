@@ -365,7 +365,7 @@ describe("GET /api/forecast", () => {
 
       const review = await (await server.get(`/api/forecast/review?from=${latest - 120 * MIN}&to=${latest}`)).json();
       expect(review.origins).toBe(25);
-      expect(review.count).toBe(20); // the last 4 have no reading within 7.5 minutes of 30 minutes later
+      expect(review.count).toBe(7); // one origin per 15 minutes; the last ones have nothing 30 minutes later
 
       expect((await server.get("/api/forecast?t=abc")).status).toBe(400);
       for (const query of ["", `?from=${latest}`, `?from=${latest}&to=${latest - 1}`, `?from=0&to=${latest}`]) {
@@ -389,5 +389,36 @@ describe("GET /api/forecast", () => {
         await server.stop();
       }
     }
+  });
+});
+
+describe("review fixes", () => {
+  const live = () => toMinute(Date.now()) - MIN;
+
+  test("a meal without carbs is forecast as 30 g, not 0 g", () => {
+    const at = (carbs: number | null) => {
+      const store = steps(T, 60);
+      store.addMeal(meal(T - 15 * MIN, carbs));
+      return personalForecast(store, base, { at: T, calibrate: false }).forecast!.horizons.map((h) => h.point);
+    };
+    expect(at(null)).toEqual(at(30));
+    expect(at(null)).not.toEqual(at(0));
+  });
+
+  test("a stored meal from a clock a few minutes ahead counts in the live forecast", () => {
+    const store = steps(live(), 60);
+    store.addMeal(meal(Date.now() + 3 * MIN, 40));
+    const models = { model, mealModel };
+    expect(personalForecast(store, models).forecast!.kind).toBe("meal");
+    expect(personalForecast(store, models, { at: toMinute(Date.now()) }).forecast!.kind).toBe("base");
+  });
+
+  test("the review takes one origin per 15 minutes from dense readings", () => {
+    const store = empty();
+    store.upsertReadings(Array.from({ length: 900 }, (_, k) => row(T - k * MIN, 100 + (k % 7))));
+    const review = reviewForecast(store, base, T - 60 * MIN + 1, T);
+    expect(review.origins).toBe(60);
+    expect(review.points.length).toBeLessThanOrEqual(5);
+    expect(review.points.length).toBeGreaterThanOrEqual(4);
   });
 });

@@ -8,7 +8,7 @@ import { HORIZONS, type ForecastMeal, type ForecastReading } from "./forecast.ts
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const SPACING = 15 * MIN; // at most one past forecast per slot, the spacing k stands for
+export const SPACING = 15 * MIN; // at most one past forecast per slot, the spacing k stands for
 export const CALIB_K = 48; // 720 / 15
 /** Only errors known in the last 3 days count, so the work does not grow with the history. */
 export const CALIB_WINDOW = 3 * DAY;
@@ -44,8 +44,14 @@ export type PastForecast = (
   t: number,
 ) => ReadonlyMap<number, number> | null;
 
-// Past forecasts are slow to recompute. `inputs` detects readings or meals changed since.
-const cache = new WeakMap<object, Map<number, { inputs: string; points: ReadonlyMap<number, number> | null }>>();
+// Past forecasts are slow to recompute. `inputs` detects readings or meals changed since;
+// `checked` is the rows array they were last compared with, so one request compares once.
+interface Past {
+  inputs: string;
+  checked: readonly ForecastReading[];
+  points: ReadonlyMap<number, number> | null;
+}
+const cache = new WeakMap<object, Map<number, Past>>();
 
 /** First index whose time is not before `ts`. */
 function lowerBound(rows: readonly ForecastReading[], ts: number): number {
@@ -62,7 +68,7 @@ function lowerBound(rows: readonly ForecastReading[], ts: number): number {
 /**
  * The past errors usable at `t`, by horizon minutes. `rows` (sorted by time) and
  * `meals` must reach `history` further back than the oldest origin used, which is
- * about CALIB_WINDOW before `t`. Nothing timed after `t` is used. `predictor`
+ * about CALIB_WINDOW before `t`; neither array may be changed afterwards. Nothing timed after `t` is used. `predictor`
  * is the loaded model or stack behind `past`; cached forecasts belong to it.
  */
 export function pastResiduals(
@@ -100,14 +106,17 @@ export function pastResiduals(
     }
     if (!answers.length) continue;
 
-    const seen = rows.slice(lowerBound(rows, p - history), i + 1);
-    const eaten = meals.filter((m) => m.ts >= p - history && m.ts <= p);
-    const inputs = `${seen.map((r) => `${r.ts}:${r.mgdl}`)}|${eaten.map((m) => `${m.ts}:${m.carbs}`)}`;
     let entry = done.get(p);
-    if (entry?.inputs !== inputs) {
-      entry = { inputs, points: past(seen, eaten, p) };
-      done.set(p, entry);
-      if (done.size > MAX_CACHED) done.delete(done.keys().next().value!);
+    if (entry?.checked !== rows) {
+      const seen = rows.slice(lowerBound(rows, p - history), i + 1);
+      const eaten = meals.filter((m) => m.ts >= p - history && m.ts <= p);
+      const inputs = `${seen.map((r) => `${r.ts}:${r.mgdl}`)}|${eaten.map((m) => `${m.ts}:${m.carbs}`)}`;
+      if (entry?.inputs === inputs) entry.checked = rows;
+      else {
+        entry = { inputs, checked: rows, points: past(seen, eaten, p) };
+        done.set(p, entry);
+        if (done.size > MAX_CACHED) done.delete(done.keys().next().value!);
+      }
     }
     for (const { minutes, actual } of answers) {
       const point = entry.points?.get(minutes);
