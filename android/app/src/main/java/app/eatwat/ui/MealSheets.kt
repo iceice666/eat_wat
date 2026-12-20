@@ -64,10 +64,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import app.eatwat.core.FoodEstimate
 import app.eatwat.core.MIN_MS
+import app.eatwat.core.PersonalForecast
+import app.eatwat.core.TryView
+import app.eatwat.core.estimateCarbs
+import app.eatwat.core.isNearNow
+import app.eatwat.core.tryView
 import app.eatwat.data.Meal
 import app.eatwat.data.Photos
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -77,7 +84,14 @@ import java.time.ZoneOffset
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun MealEditor(initial: Meal?, defaultDay: LocalDate, titles: List<String>, onDismiss: () -> Unit, onSave: (Meal, Uri?, Boolean) -> Unit) {
+fun MealEditor(
+    initial: Meal?,
+    defaultDay: LocalDate,
+    titles: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (Meal, Uri?, Boolean) -> Unit,
+    onTry: (suspend (Long, Double) -> PersonalForecast?)? = null, // a meal tried out before saving; nothing is stored
+) {
     val ctx = LocalContext.current
     val zone = ZoneId.systemDefault()
     val now = System.currentTimeMillis()
@@ -95,6 +109,23 @@ fun MealEditor(initial: Meal?, defaultDay: LocalDate, titles: List<String>, onDi
     var pickTime by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    // New records only: the description fills the carbs field until the user types there.
+    val isNew = initial == null
+    var typedCarbs by rememberSaveable { mutableStateOf(false) }
+    val food = remember(title) { title.trim().takeIf { isNew && it.isNotEmpty() }?.let(::estimateCarbs) }
+    fun changeTitle(text: String) {
+        title = text
+        if (!isNew || typedCarbs) return
+        val r = text.trim().takeIf { it.isNotEmpty() }?.let(::estimateCarbs)
+        carbs = if (r?.usable == true) r.total.toString() else ""
+    }
+    val tried by produceState<TryView?>(null, ts, carbs) {
+        val grams = carbs.trim().replace(',', '.').toDoubleOrNull()
+        value = null
+        if (!isNew || onTry == null || grams == null || !(grams > 0 && grams <= 500) || !isNearNow(ts, System.currentTimeMillis())) return@produceState
+        delay(350) // typing: only the last value is tried
+        value = tryView(onTry(ts, grams))
+    }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) { newPhoto = uri; removePhoto = false } }
     val cameraUri = remember { FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", Photos.cameraTemp(ctx)) }
@@ -133,17 +164,19 @@ fun MealEditor(initial: Meal?, defaultDay: LocalDate, titles: List<String>, onDi
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MEAL_KINDS.forEach { k -> FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k) }) }
                     }
-                    OutlinedTextField(title, { title = it }, label = { Text("吃了什麼") }, placeholder = { Text("例如：牛肉麵＋燙青菜") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(title, ::changeTitle, label = { Text("吃了什麼") }, placeholder = { Text("例如：牛肉麵＋燙青菜") }, modifier = Modifier.fillMaxWidth())
                     val sugg = titles.filter { it != title && (title.isBlank() || it.contains(title.trim(), ignoreCase = true)) }.take(8)
                     if (sugg.isNotEmpty()) {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            sugg.forEach { t -> SuggestionChip(onClick = { title = t }, label = { Text(t, maxLines = 1) }) }
+                            sugg.forEach { t -> SuggestionChip(onClick = { changeTitle(t) }, label = { Text(t, maxLines = 1) }) }
                         }
                     }
                     OutlinedTextField(
-                        carbs, { carbs = it }, label = { Text("醣類（克，選填）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        carbs, { carbs = it; typedCarbs = it.isNotEmpty() }, label = { Text("醣類（克，選填）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     )
+                    food?.let { FoodLine(it) }
+                    tried?.let { TryCard(it, carbs) }
                     OutlinedTextField(note, { note = it }, label = { Text("備註") }, placeholder = { Text("份量、運動、心情…") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     Text("照片", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -276,3 +309,72 @@ fun MealDetailSheet(m: MealRow, onDismiss: () -> Unit, onEdit: () -> Unit, onDel
         )
     }
 }
+
+/** The keyword estimate of the description, and the words it could not read. */
+@Composable
+private fun FoodLine(r: FoodEstimate) {
+    val known = r.items.joinToString("、") { "${it.name} ×${fmtCount(it.count)}${it.unit}＝${it.carbs}g" }
+    val ask = if (r.usable) "請把它的醣類加進上面的欄位" else "請自己填整餐的醣類"
+    val unknown = if (r.unknown.isNotEmpty()) "認不出「${r.unknown.joinToString("」「")}」，$ask。" else ""
+    val text = (if (r.usable) "估算：$known；合計 ${r.total}g（可改）。" else "") + unknown
+    if (text.isNotEmpty()) Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun fmtCount(v: Double) = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+
+/** What eating this meal now does to the forecast, beside not eating it. */
+@Composable
+private fun TryCard(v: TryView, carbs: String) {
+    val viz = LocalViz.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            if (v.reason != null) {
+                Text("目前無法試算", fontSize = 13.sp, color = muted)
+                Text(v.reason, fontSize = 13.sp, color = muted)
+            } else {
+                Text("吃下 ${carbs.trim()}g 醣類，預估最高上升", fontSize = 13.sp, color = muted)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(if (v.rise > 0) "+${v.rise}" else "不上升", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    if (v.rise > 0) Text(" mg/dL", fontSize = 12.sp, color = muted, modifier = Modifier.padding(bottom = 5.dp))
+                }
+                val whenText = if (v.rise > 0) "約 ${fmtTime(v.t + v.minutes * MIN_MS)} 到 ${v.peak}" else "預估不高於現在的 ${v.mgdl}"
+                val extra = if (Math.abs(v.extra) <= 2) "和不吃差不多" else "比不吃${if (v.extra > 0) "多" else "少"} ${Math.abs(v.extra)}"
+                Text("$whenText · $extra", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("以 ${fmtTime(v.t)} 的讀值 ${v.mgdl} 推算，只看到 ${v.reach} 分鐘內", fontSize = 12.sp, color = muted)
+                Legend(
+                    listOf(LegendItem("讀值", viz.series[0]), LegendItem("吃這餐", viz.series[1], dashed = true), LegendItem("不吃", viz.axisText, dashed = true)),
+                    Modifier.padding(top = 6.dp),
+                )
+                val x0 = v.t - 60 * MIN_MS
+                val x1 = v.t + (v.reach + 3) * MIN_MS
+                val past = v.past.filter { it.ts >= x0 }.map { ChartPoint(it.ts.toDouble(), it.mgdl) }
+                val ys = past.map { it.y } + v.line.map { it.y } + v.without.map { it.y }
+                val yLo = ys.min() - 15
+                val yHi = ys.max() + 15
+                LineChart(
+                    modifier = Modifier.fillMaxWidth().height(150.dp).padding(top = 4.dp),
+                    xRange = x0.toDouble() to x1.toDouble(),
+                    yRange = yLo to yHi,
+                    xTicks = listOf(XTick(v.t.toDouble(), fmtTime(v.t))) +
+                        (30..v.reach step 30).map { m -> XTick((v.t + m * MIN_MS).toDouble(), "+${m}分", minor = m % 60 != 0) },
+                    yTicks = listOf(40.0, 70.0, 100.0, 120.0, 140.0, 160.0, 180.0, 210.0, 250.0, 300.0, 350.0, 400.0).filter { it in yLo..yHi },
+                    gap = 61.0 * MIN_MS,
+                    series = listOf(
+                        ChartSeries(viz.series[0], "讀值", past),
+                        ChartSeries(viz.axisText, "不吃", v.without.map { it.chart() }, dashed = true, dotFrom = 1),
+                        ChartSeries(viz.series[1], "吃這餐", v.line.map { it.chart() }, dashed = true, dotFrom = 1),
+                    ),
+                    tooltip = { at, hits -> listOf(fmtTime(at.toLong())) + hits.map { "${it.series.label} ${fmtN(it.point.y)}" } },
+                )
+            }
+            ResearchNote("試算不會存檔")
+        }
+    }
+}
+

@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import app.eatwat.core.ForecastMeal
+import app.eatwat.core.ForecastReading
+import app.eatwat.core.ForecastStore
 import app.eatwat.core.MIN_MS
 import app.eatwat.core.Reading
 
@@ -103,10 +106,20 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "eatwat.db", 
             }
         }
 
-    fun latestReading(): Reading? =
-        readableDatabase.rawQuery("SELECT ts, mgdl, source, trend FROM readings ORDER BY ts DESC LIMIT 1", null).use { c ->
+    private fun oneReading(sql: String, vararg args: Long): Reading? =
+        readableDatabase.rawQuery(sql, args.map { it.toString() }.toTypedArray()).use { c ->
             if (c.moveToFirst()) Reading(c.getLong(0), c.getDouble(1), c.getString(2), if (c.isNull(3)) null else c.getInt(3)) else null
         }
+
+    fun latestReading(upTo: Long = Long.MAX_VALUE): Reading? =
+        oneReading("SELECT ts, mgdl, source, trend FROM readings WHERE ts <= ? ORDER BY ts DESC LIMIT 1", upTo)
+
+    /** The newest reading that came from LibreLinkUp, however far ahead its time is. */
+    fun latestSynced(): Reading? =
+        oneReading("SELECT ts, mgdl, source, trend FROM readings WHERE source != 'csv' ORDER BY ts DESC LIMIT 1")
+
+    fun nextReading(after: Long): Reading? =
+        oneReading("SELECT ts, mgdl, source, trend FROM readings WHERE ts > ? ORDER BY ts LIMIT 1", after)
 
     fun readingStats(): ReadingStats =
         readableDatabase.rawQuery("SELECT COUNT(*), MIN(ts), MAX(ts) FROM readings", null).use { c ->
@@ -158,4 +171,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "eatwat.db", 
         @Volatile private var instance: Db? = null
         fun get(ctx: Context): Db = instance ?: synchronized(this) { instance ?: Db(ctx.applicationContext).also { instance = it } }
     }
+}
+
+/** The database as the forecast reads it (core/Personal.kt). */
+class DbForecastStore(private val db: Db) : ForecastStore {
+    private fun Reading.point() = ForecastReading(ts, mgdl)
+    override fun readings(from: Long, to: Long) = db.readings(from, to).map { it.point() }
+    override fun meals(from: Long, to: Long) = db.meals(from, to).map { ForecastMeal(it.ts, it.carbs) }
+    override fun latestReading(upTo: Long) = db.latestReading(upTo)?.point()
+    override fun latestSynced() = db.latestSynced()?.point()
+    override fun nextReading(after: Long) = db.nextReading(after)?.point()
 }

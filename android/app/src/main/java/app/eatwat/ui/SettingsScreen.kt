@@ -132,8 +132,8 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
             SectionCard {
                 Text("血糖預測模型", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "$RESEARCH_NOTE。匯入 GlucoGuard 匯出的 model.json，「每日」會顯示從最新讀值起算的預測；" +
-                        "再加上 replay.json 會出現「預測展示」分頁，重播一段固定紀錄。meal.json（餐後模型）可選。" +
+                    "$RESEARCH_NOTE。匯入 GlucoGuard 匯出的 model.json，「每日」會顯示從最新讀值起算的預測與預測回顧，記錄飲食時可以先試算；" +
+                        "再加上 replay.json 會出現「預測展示」分頁，重播一段固定紀錄。meal.json（餐後模型）與 stack.json（30 分鐘組合模型）可選。" +
                         "可以一次選多個檔案，App 依內容判斷是哪一個。檔案只存在這支手機。",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
                 )
@@ -144,6 +144,9 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
                     }
                 } ?: "未匯入"
                 KV("模型", modelText, warn = d != null && d.kind != null && !d.canForecast)
+                if (d != null && (d.hasStack || d.stackProblem != null)) {
+                    KV("組合模型", if (d.hasStack) "使用中（30 分鐘）" else d.stackProblem.orEmpty(), warn = !d.hasStack)
+                }
                 KV("重播紀錄", d?.takeIf { it.hasReplay }?.let { it.source.orEmpty().ifEmpty { "未註明出處" } + if (it.replayReadings > 0) "，${it.replayReadings} 筆" else "" } ?: "未匯入")
                 Row(Modifier.padding(top = 8.dp)) {
                     OutlinedButton(onClick = { demoPicker.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text("選擇檔案") }
