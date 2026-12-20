@@ -38,14 +38,44 @@
         <button class="icon-btn" id="day-next" aria-label="後一天">›</button>
         <input type="date" id="day-picker" class="visually-hidden" tabindex="-1">
       </div>
+      <div class="card fc-card" id="day-forecast" aria-live="polite" hidden></div>
       <div class="tiles" id="day-tiles"></div>
       <div class="card chart-card">
         <div class="chart-head">
           <h2>血糖與飲食</h2>
           <span class="muted small">mg/dL · 目標範圍 70–180</span>
+          <div class="seg fc-range" role="group" aria-label="圖表範圍" id="day-range" hidden>
+            <button type="button" data-range="near">近況</button>
+            <button type="button" data-range="all">全天</button>
+          </div>
+        </div>
+        <div class="legend" id="day-legend" hidden>
+          <span><i style="background:var(--s1)"></i>讀值</span>
+          <span><i class="dash"></i>預測</span>
+          <span><i class="fan-key"></i>80% 區間</span>
         </div>
         <div class="chart" id="day-chart"></div>
         <p class="empty-hint" id="day-chart-empty" hidden></p>
+      </div>
+      <div class="card chart-card review" id="day-review" hidden>
+        <div class="chart-head">
+          <h2>預測回顧</h2>
+          <span class="muted small">30 分鐘預測對照實際 · mg/dL</span>
+        </div>
+        <p class="fc-reason" id="review-reason" hidden></p>
+        <div id="review-body">
+          <p class="rv-main">這天的預測和實際平均差 <b id="review-mae"></b> mg/dL</p>
+          <p class="rv-vs" id="review-vs"></p>
+          <div class="tiles" id="review-tiles"></div>
+          <div class="legend">
+            <span><i style="background:var(--s1)"></i>實際</span>
+            <span><i class="dash"></i>30 分鐘前的預測</span>
+            <span><i class="fan-key"></i>80% 區間</span>
+          </div>
+          <div class="chart" id="review-chart"></div>
+          <p class="rv-note">事後重算：每個時間點只用當時以前的讀值與餐點。事後補記的餐也會算入，所以可能和當時畫面顯示的不同。「維持現值」是猜 30 分鐘後和當下一樣。</p>
+        </div>
+        <p class="fc-warn">研究展示，非醫療用途</p>
       </div>
       <h2 class="section-title">這天吃了</h2>
       <div id="day-meals" class="meal-list"></div>
@@ -186,6 +216,17 @@
       <label>吃了什麼<input type="text" name="title" required maxlength="200" placeholder="例如：牛肉麵＋燙青菜" autocomplete="off" list="title-suggest"></label>
       <datalist id="title-suggest"></datalist>
       <label>醣類（克，選填）<input type="number" name="carbs" min="0" max="1000" step="0.1" inputmode="decimal"></label>
+      <p class="small food-result" id="meal-food" role="status" hidden></p>
+      <div class="try" id="meal-try" aria-live="polite" hidden>
+        <div id="meal-try-text"></div>
+        <div class="legend" id="meal-try-legend">
+          <span><i style="background:var(--s1)"></i>讀值</span>
+          <span><i class="dash"></i>吃這餐</span>
+          <span><i class="dash muted-dash"></i>不吃</span>
+        </div>
+        <div class="chart" id="meal-try-chart"></div>
+        <p class="fc-warn">研究展示，非醫療用途。試算不會存檔。</p>
+      </div>
       <label>備註<textarea name="note" rows="2" maxlength="2000" placeholder="份量、運動、心情…"></textarea></label>
       <label>照片<input type="file" name="photo" accept="image/*"></label>
       <div class="photo-cur" id="photo-cur" hidden>

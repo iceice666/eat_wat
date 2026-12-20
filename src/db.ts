@@ -109,8 +109,17 @@ export class Store {
       .get() as { count: number; first: number | null; last: number | null };
   }
 
-  latestReading(): Reading | null {
-    return (this.db.query("SELECT * FROM readings ORDER BY ts DESC LIMIT 1").get() as Reading) ?? null;
+  latestReading(upTo = Number.MAX_SAFE_INTEGER): Reading | null {
+    return (this.db.query("SELECT * FROM readings WHERE ts <= ? ORDER BY ts DESC LIMIT 1").get(upTo) as Reading) ?? null;
+  }
+
+  /** The newest reading that came from LibreLinkUp, however far ahead its time is. */
+  latestSynced(): Reading | null {
+    return (this.db.query("SELECT * FROM readings WHERE source != 'csv' ORDER BY ts DESC LIMIT 1").get() as Reading) ?? null;
+  }
+
+  nextReading(after: number): Reading | null {
+    return (this.db.query("SELECT * FROM readings WHERE ts > ? ORDER BY ts LIMIT 1").get(after) as Reading) ?? null;
   }
 
   meals(from: number, to: number): Meal[] {
