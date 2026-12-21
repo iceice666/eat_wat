@@ -43,7 +43,8 @@ data class VLine(val x: Double, val label: String)
  * Line chart with optional target band, meal pins and a scrub crosshair.
  * Lines break where consecutive points are more than [gap] apart.
  * Tap a pin to open it; touch or drag anywhere else to read values.
- * [fan] shades an interval in [fanColor], with whiskers on all but its first point.
+ * [fan] shades an interval in [fanColor], broken where points are more than [fanGap]
+ * apart, with whiskers on all but its first point unless [whiskers] is false.
  */
 @Composable
 fun LineChart(
@@ -62,6 +63,8 @@ fun LineChart(
     fan: List<FanPoint> = emptyList(),
     fanColor: Color = Color.Unspecified,
     vlines: List<VLine> = emptyList(),
+    fanGap: Double = Double.POSITIVE_INFINITY,
+    whiskers: Boolean = true,
 ) {
     val viz = LocalViz.current
     val tm = rememberTextMeasurer()
@@ -144,13 +147,20 @@ fun LineChart(
         clipRect(ml, mt - 4.dp.toPx(), ml + iw, mt + ih + 4.dp.toPx()) {
             if (fan.size > 1) {
                 val c = if (fanColor == Color.Unspecified) viz.series[1] else fanColor
-                val outline = Path()
-                fan.forEachIndexed { i, p -> if (i == 0) outline.moveTo(sx(p.x), sy(p.high)) else outline.lineTo(sx(p.x), sy(p.high)) }
-                for (p in fan.asReversed()) outline.lineTo(sx(p.x), sy(p.low))
-                outline.close()
-                drawPath(outline, c.copy(alpha = 0.16f))
+                val parts = mutableListOf(mutableListOf<FanPoint>())
+                for (p in fan) {
+                    val part = parts.last()
+                    if (part.isNotEmpty() && p.x - part.last().x > fanGap) parts += mutableListOf(p) else part += p
+                }
+                for (part in parts) {
+                    val outline = Path()
+                    part.forEachIndexed { i, p -> if (i == 0) outline.moveTo(sx(p.x), sy(p.high)) else outline.lineTo(sx(p.x), sy(p.high)) }
+                    for (p in part.asReversed()) outline.lineTo(sx(p.x), sy(p.low))
+                    outline.close()
+                    drawPath(outline, c.copy(alpha = 0.16f))
+                }
                 val w = 5.dp.toPx()
-                for (p in fan.drop(1)) {
+                for (p in if (whiskers) fan.drop(1) else emptyList()) {
                     val x = sx(p.x)
                     val stroke = 1.5.dp.toPx()
                     drawLine(c, Offset(x, sy(p.high)), Offset(x, sy(p.low)), stroke)
@@ -162,7 +172,7 @@ fun LineChart(
                 val path = Path()
                 var prev: ChartPoint? = null
                 s.points.forEachIndexed { i, p ->
-                    if (prev == null || p.x - prev!!.x > gap) path.moveTo(sx(p.x), sy(p.y)) else path.lineTo(sx(p.x), sy(p.y))
+                    if (prev == null || p.x - prev.x > gap) path.moveTo(sx(p.x), sy(p.y)) else path.lineTo(sx(p.x), sy(p.y))
                     val a = s.points.getOrNull(i - 1)
                     val b = s.points.getOrNull(i + 1)
                     if ((a == null || p.x - a.x > gap) && (b == null || b.x - p.x > gap)) drawCircle(s.color, 2.5.dp.toPx(), Offset(sx(p.x), sy(p.y)))

@@ -154,6 +154,7 @@ private fun AppRoot(vm: AppViewModel, demoVm: DemoViewModel) {
             titles = s.titles,
             onDismiss = { creating = false; editing = null },
             onSave = { meal, photo, remove -> vm.saveMeal(meal, photo, remove) { creating = false; editing = null } },
+            onTry = if (editing == null) vm::tryMeal else null,
         )
     }
 }

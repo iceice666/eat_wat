@@ -233,7 +233,22 @@ private fun layerNorm(norm: Linear, x: DoubleArray): DoubleArray {
     return DoubleArray(x.size) { i -> (x[i] - mean) * inverse * norm.weight[i] + norm.bias[i] }
 }
 
-fun forecast(model: ForecastModel, readings: List<ForecastReading>, meals: List<ForecastMeal>, t: Long): Forecast? {
+fun forecast(model: ForecastModel, readings: List<ForecastReading>, meals: List<ForecastMeal>, t: Long): Forecast? =
+    evaluate(model, readings, meals, t)?.forecast
+
+/** The network's 30-minute outputs before calibration and thresholds. */
+class NetworkOutput(
+    val point: Double, // change from the current reading, mg/dL
+    val q10: Double, // as point
+    val q90: Double,
+    val rise: Double, // log-odds
+    val fall: Double,
+)
+
+/** [forecast] together with the inputs and raw outputs that the stack combines. */
+class Evaluation(val features: Features, val network: NetworkOutput, val forecast: Forecast)
+
+fun evaluate(model: ForecastModel, readings: List<ForecastReading>, meals: List<ForecastMeal>, t: Long): Evaluation? {
     val features = buildFeatures(readings, meals, t) ?: return null
 
     var sequence = features.sequence
@@ -246,7 +261,8 @@ fun forecast(model: ForecastModel, readings: List<ForecastReading>, meals: List<
     val state = layerNorm(model.finalNorm, DoubleArray(stem.size) { stem[it] + residual[it] }).map(::gelu).toDoubleArray()
 
     val now = features.now
-    val point = apply(model.point, state).map { now + it * model.scale }
+    val change = apply(model.point, state)
+    val point = change.map { now + it * model.scale }
     val quantile = apply(model.quantile, state)
     val low = point.mapIndexed { h, p -> minOf(p, now + quantile[h * QUANTILES] * model.scale - model.calibration[h]) }
     val high = point.mapIndexed { h, p -> maxOf(p, now + quantile[h * QUANTILES + QUANTILES - 1] * model.scale + model.calibration[h]) }
@@ -259,7 +275,14 @@ fun forecast(model: ForecastModel, readings: List<ForecastReading>, meals: List<
         fall > 0 -> Trend.FALLING
         else -> Trend.FLAT
     }
-    return Forecast(t, point, low, high, trend)
+    val network = NetworkOutput(
+        point = change[0] * model.scale, // index 0 is 30 min
+        q10 = quantile[0] * model.scale,
+        q90 = quantile[QUANTILES - 1] * model.scale,
+        rise = event[0],
+        fall = event[1],
+    )
+    return Evaluation(features, network, Forecast(t, point, low, high, trend))
 }
 
 /** One forecast horizon, for display. */
@@ -277,7 +300,8 @@ fun Forecast.toPrediction() = Prediction(
 
 /**
  * The post-meal model when it applies (a meal in the last two hours and [preferMeal]),
- * otherwise the base model. Same choice as the web server's `predict`.
+ * otherwise the base model, at 30 minutes the [stack] if given. Same choice as the
+ * web server's `predict` (src/personal.ts).
  */
 fun predict(
     model: ForecastModel,
@@ -286,10 +310,21 @@ fun predict(
     readings: List<ForecastReading>,
     meals: List<ForecastMeal>,
     t: Long,
+    stack: Stack? = null,
 ): Prediction? {
-    val base = forecast(model, readings, meals, t) ?: return null
-    if (preferMeal && mealModel != null) mealForecast(mealModel, model, readings, meals, t, base)?.let { return it }
-    return base.toPrediction()
+    val made = evaluate(model, readings, meals, t) ?: return null
+    if (preferMeal && mealModel != null) mealForecast(mealModel, model, readings, meals, t, made.forecast)?.let { return it }
+    val stacked = stack?.let { combine(it, made.network, made.features) } ?: return made.forecast.toPrediction()
+    val now = made.features.now
+    val b = made.forecast
+    return Prediction(
+        PredictionKind.BASE,
+        stacked.trend,
+        HORIZONS.mapIndexed { h, minutes ->
+            if (minutes == STACK_HORIZON) HorizonValue(minutes, now + stacked.change, now + stacked.low, now + stacked.high)
+            else HorizonValue(minutes, b.point[h], b.low[h], b.high[h])
+        }.sortedBy { it.minutes },
+    )
 }
 
 /** Local wall-clock time encoded as UTC, the time base the model was trained on. */

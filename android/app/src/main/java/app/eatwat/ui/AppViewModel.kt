@@ -7,23 +7,21 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.eatwat.core.CurvePoint
 import app.eatwat.core.DAY_MS
-import app.eatwat.core.FORECAST_HISTORY_MS
 import app.eatwat.core.ForecastMeal
-import app.eatwat.core.ForecastModel
-import app.eatwat.core.ForecastReading
-import app.eatwat.core.HOUR_MS
-import app.eatwat.core.MealModel
-import app.eatwat.core.Prediction
 import app.eatwat.core.MIN_MS
 import app.eatwat.core.MealResponse
+import app.eatwat.core.Models
+import app.eatwat.core.PersonalForecast
 import app.eatwat.core.Point
 import app.eatwat.core.Reading
+import app.eatwat.core.Review
 import app.eatwat.core.analyzeMeal
 import app.eatwat.core.parseLibreViewCsv
-import app.eatwat.core.predict
-import app.eatwat.core.wallClock
+import app.eatwat.core.personalForecast
 import app.eatwat.core.relativeCurve
+import app.eatwat.core.reviewForecast
 import app.eatwat.data.Db
+import app.eatwat.data.DbForecastStore
 import app.eatwat.data.DemoInfo
 import app.eatwat.data.DemoStore
 import app.eatwat.data.Meal
@@ -33,6 +31,7 @@ import app.eatwat.data.SecureStore
 import app.eatwat.data.SyncRunner
 import app.eatwat.data.SyncState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -59,14 +58,8 @@ data class SyncStatus(
     val timeWarning: String? = null,
 )
 
-/**
- * Forecast from the user's own latest reading. [t] is a real epoch time.
- * [prediction] is null when the reading is older than [FRESH_MS] ([stale]) or the model has no answer.
- */
-data class OwnForecast(val t: Long, val mgdl: Double, val prediction: Prediction?, val stale: Boolean, val mealsWithoutCarbs: Int)
-
-/** A forecast needs a recent reading; background sync runs every 15 minutes. */
-const val FRESH_MS = 20 * MIN_MS
+/** The day's look-back of past 30-minute forecasts. */
+data class DayReview(val day: LocalDate, val review: Review)
 
 enum class SortKey { TIME, TITLE, CARBS, DELTA, TO_PEAK, DELTA2H, IAUC }
 
@@ -89,7 +82,12 @@ data class UiState(
     val message: String? = null,
     val loaded: Boolean = false,
     val demo: DemoInfo? = null,
-    val own: OwnForecast? = null,
+    /** The forecast from the latest reading (core/Personal.kt); null without a usable model. */
+    val own: PersonalForecast? = null,
+    /** Null while it is computed or without a usable model. */
+    val review: DayReview? = null,
+    /** Chart range while a forecast is shown: the last hours and the forecast, or the whole day. */
+    val nearRange: Boolean = true,
 )
 
 const val MAX_SLOTS = 8
@@ -97,6 +95,7 @@ const val MAX_SLOTS = 8
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val db = Db.get(app)
+    private val store = DbForecastStore(db)
     private val secure = SecureStore(app)
     private val syncState = SyncState(app)
     private val zone: ZoneId get() = ZoneId.systemDefault()
@@ -125,15 +124,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return MealRow(m, r, relativeCurve(m.ts, pts, r.baseline))
     }
 
-    private fun ownForecast(model: ForecastModel, mealModel: MealModel?, latest: Reading, now: Long): OwnForecast {
-        if (now - latest.ts > FRESH_MS) return OwnForecast(latest.ts, latest.mgdl, null, true, 0)
-        // The model reads time of day from local wall-clock time, so every time is shifted into the phone's zone.
-        val from = latest.ts - FORECAST_HISTORY_MS
-        val readings = db.readings(from, latest.ts).map { ForecastReading(wallClock(it.ts, zone), it.mgdl) }
-        val meals = db.meals(from, latest.ts)
-        val p = predict(model, mealModel, true, readings, meals.map { ForecastMeal(wallClock(it.ts, zone), it.carbs) }, wallClock(latest.ts, zone))
-        return OwnForecast(latest.ts, latest.mgdl, p, false, meals.count { it.carbs == null && it.ts > latest.ts - 2 * HOUR_MS })
+    /** The imported models, or null when none can forecast. Call off the main thread. */
+    private fun models(): Models? = DemoStore.load(ctx)?.takeIf { it.model != null }?.let { Models(it.model, it.mealModel, it.stack) }
+
+    private fun ownForecast(): PersonalForecast? = models()?.let { personalForecast(store, it, zone) }
+
+    // Recomputing a whole day takes a moment: the rest of the page does not wait for it,
+    // and it is computed again only when the data changed.
+    private var reviewJob: Job? = null
+    private var reviewKey: List<Any?>? = null // of the review on screen
+    private var pendingKey: List<Any?>? = null // of the one being computed
+
+    private fun loadReview(s: UiState) {
+        val day = s.day
+        val meals = s.dayMeals.map { it.meal.ts to it.meal.carbs }
+        val key = listOf(day, s.stats.count, s.stats.last, s.dayReadings, meals, DemoStore.version.value)
+        if (key == reviewKey && s.review?.day == day) return
+        if (key == pendingKey && reviewJob?.isActive == true) return
+        reviewJob?.cancel()
+        pendingKey = key
+        _ui.update { if (it.review?.day == day) it else it.copy(review = null) } // another day's numbers
+        reviewJob = viewModelScope.launch {
+            val review = withContext(Dispatchers.Default) {
+                models()?.let { reviewForecast(store, it, dayStart(day), dayStart(day.plusDays(1)) - 1, zone) }
+            }
+            reviewKey = key
+            _ui.update { if (it.day == day) it.copy(review = review?.let { r -> DayReview(day, r) }) else it }
+        }
     }
+
+    /** The forecast alone, which also goes stale with time. */
+    fun refreshForecast() {
+        viewModelScope.launch {
+            val own = withContext(Dispatchers.IO) { ownForecast() }
+            _ui.update { it.copy(own = own) }
+        }
+    }
+
+    /** A meal tried out before saving it; nothing is stored. Null without a usable model. */
+    suspend fun tryMeal(ts: Long, carbs: Double): PersonalForecast? = withContext(Dispatchers.IO) {
+        models()?.let { personalForecast(store, it, zone, typed = ForecastMeal(ts, carbs)) }
+    }
+
+    fun setNearRange(near: Boolean) = _ui.update { it.copy(nearRange = near) }
 
     fun refreshAll() {
         viewModelScope.launch {
@@ -151,12 +184,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         .sortedByDescending { it.response.delta }.take(3).mapIndexed { i, r -> r.meal.id to i }.toMap()
                 }
                 val latest = db.latestReading()
-                val demo = DemoStore.load(ctx)
-                val own = demo?.let { dm -> dm.model?.let { model -> latest?.let { ownForecast(model, dm.mealModel, it, now) } } }
                 s.copy(
                     loaded = true,
                     demo = DemoStore.info(ctx),
-                    own = own,
+                    own = ownForecast(),
                     dayReadings = db.readings(from - 30 * MIN_MS, to + 30 * MIN_MS),
                     dayMeals = db.meals(from, to).map { analyze(it, now) },
                     analysis = analysis,
@@ -172,7 +203,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ),
                 )
             }
-            _ui.update { cur -> next.copy(day = cur.day, rangeDays = cur.rangeDays, filter = cur.filter, sort = cur.sort, sortDesc = cur.sortDesc, syncing = cur.syncing, message = cur.message) }
+            if (next.day != _ui.value.day) return@launch // a newer load is on the way
+            _ui.update { cur ->
+                next.copy(
+                    day = cur.day, rangeDays = cur.rangeDays, filter = cur.filter, sort = cur.sort, sortDesc = cur.sortDesc,
+                    syncing = cur.syncing, message = cur.message, review = cur.review, nearRange = cur.nearRange,
+                )
+            }
+            loadReview(_ui.value)
         }
     }
 
@@ -217,6 +255,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 db.saveMeal(meal.copy(photo = photo))
             }
+            reviewKey = null; pendingKey = null // an earlier meal also changes later days
             _ui.update { it.copy(day = java.time.Instant.ofEpochMilli(meal.ts).atZone(zone).toLocalDate()) }
             refreshAll()
             onDone()
@@ -229,6 +268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 db.meal(id)?.let { Photos.delete(ctx, it.photo) }
                 db.deleteMeal(id)
             }
+            reviewKey = null; pendingKey = null
             _ui.update { it.copy(slots = it.slots - id) }
             refreshAll()
         }
