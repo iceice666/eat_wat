@@ -532,7 +532,7 @@ class ForecastViewTest {
     @Test fun headlineIsThe30MinuteValueAndTheLineStartsAtTheLatestReading() {
         val view = forecastView(answer)!!
         assertEquals(30, view.head!!.minutes)
-        assertEquals(150.0, view.head!!.point, 0.0)
+        assertEquals(150.0, view.head.point, 0.0)
         assertEquals(120.0, view.mgdl, 0.0)
         assertEquals(ViewPoint(t, 120.0), view.line.first())
         assertEquals(ViewPoint(t + 60 * MIN, 180.0, 100.0, 200.0), view.line.last())

@@ -172,7 +172,7 @@ fun LineChart(
                 val path = Path()
                 var prev: ChartPoint? = null
                 s.points.forEachIndexed { i, p ->
-                    if (prev == null || p.x - prev!!.x > gap) path.moveTo(sx(p.x), sy(p.y)) else path.lineTo(sx(p.x), sy(p.y))
+                    if (prev == null || p.x - prev.x > gap) path.moveTo(sx(p.x), sy(p.y)) else path.lineTo(sx(p.x), sy(p.y))
                     val a = s.points.getOrNull(i - 1)
                     val b = s.points.getOrNull(i + 1)
                     if ((a == null || p.x - a.x > gap) && (b == null || b.x - p.x > gap)) drawCircle(s.color, 2.5.dp.toPx(), Offset(sx(p.x), sy(p.y)))

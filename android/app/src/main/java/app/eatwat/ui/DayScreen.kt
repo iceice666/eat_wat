@@ -133,7 +133,7 @@ fun DayScreen(s: UiState, vm: AppViewModel, padding: PaddingValues, onOpenMeal: 
                 }
                 val dayPoints = s.dayReadings.map { ForecastReading(it.ts, it.mgdl) }
                 val shown = ahead?.let { mergeReadings(dayPoints, it.past) } ?: dayPoints
-                val xr = if (near) ahead!!.window else from to maxOf(from + DAY_MS, ahead?.window?.second ?: 0L)
+                val xr = if (near) ahead.window else from to maxOf(from + DAY_MS, ahead?.window?.second ?: 0L)
                 val ys = shown.filter { !near || it.ts >= xr.first }.map { it.mgdl } + ahead?.line?.flatMap { listOf(it.low, it.high) }.orEmpty()
                 val yLo = minOf(50.0, (ys.minOrNull() ?: 60.0) - 10)
                 val yHi = maxOf(220.0, (ys.maxOrNull() ?: 0.0) + 20)
