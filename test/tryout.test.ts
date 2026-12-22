@@ -50,7 +50,7 @@ test("estimating and trying out a meal stores nothing", async () => {
       const t = toMinute(Date.now());
       store.upsertReadings(Array.from({ length: 48 }, (_, k) => ({ ts: t - k * 15 * MIN, mgdl: 100, source: "graph", trend: null })));
       store.addMeal({ ts: t - 300 * MIN, carbs: 30, title: "飯", kind: "", note: "", photo: null });
-      db.close();
+      db.close(true); // close() alone would release the file only at garbage collection
     },
   });
   try {
