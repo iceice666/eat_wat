@@ -30,6 +30,8 @@ import app.eatwat.data.ReadingStats
 import app.eatwat.data.SecureStore
 import app.eatwat.data.SyncRunner
 import app.eatwat.data.SyncState
+import app.eatwat.data.mealsCsv
+import app.eatwat.data.readingsCsv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -329,6 +331,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             toast(msg)
             refreshAll()
+        }
+    }
+
+    fun exportMeals(uri: Uri) = export(uri) {
+        val now = System.currentTimeMillis()
+        val meals = db.meals(0, Long.MAX_VALUE).map { it to analyze(it, now).response }
+        mealsCsv(meals, zone) to "${meals.size} 筆飲食紀錄"
+    }
+
+    fun exportReadings(uri: Uri) = export(uri) {
+        val readings = db.readings(0, Long.MAX_VALUE)
+        readingsCsv(readings, zone) to "${readings.size} 筆血糖讀值"
+    }
+
+    /** [build] gives the file's text and what is in it, for the message. */
+    private fun export(uri: Uri, build: () -> Pair<String, String>) {
+        viewModelScope.launch {
+            toast(
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val (text, what) = build()
+                        // "wt": the picker may give an existing, longer file.
+                        ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()) } ?: error("無法寫入檔案")
+                        "已匯出 $what"
+                    }.getOrElse { "匯出失敗：${it.message}" }
+                },
+            )
         }
     }
 }

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.eatwat.BuildConfig
+import java.time.LocalDate
 
 @Composable
 private fun KV(k: String, v: String, warn: Boolean = false) {
@@ -54,6 +55,8 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
     var email by rememberSaveable(st.email) { mutableStateOf(st.email) }
     var password by rememberSaveable { mutableStateOf("") }
     val csvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importCsv) }
+    val mealsSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> uri?.let(vm::exportMeals) }
+    val readingsSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> uri?.let(vm::exportReadings) }
     val demoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.importDemo(uris) }
     val pm = remember { ctx.getSystemService(PowerManager::class.java) }
     val batteryExempt = pm.isIgnoringBatteryOptimizations(ctx.packageName)
@@ -126,6 +129,21 @@ fun SettingsScreen(s: UiState, vm: AppViewModel, padding: PaddingValues) {
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
                 )
                 OutlinedButton(onClick = { csvPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) { Text("選擇 CSV 檔") }
+            }
+        }
+        item {
+            SectionCard {
+                Text("匯出 CSV", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "匯出這支手機上的全部紀錄，可以用 Excel 或 Google 試算表開啟。飲食紀錄附餐後分析的數字，不含照片；" +
+                        "血糖讀值的檔案可以再用上面的「選擇 CSV 檔」匯入。檔案沒有加密，分享前請留意。",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp),
+                )
+                Row {
+                    OutlinedButton(onClick = { mealsSaver.launch("eat_wat_飲食紀錄_${LocalDate.now()}.csv") }, enabled = s.titles.isNotEmpty()) { Text("飲食紀錄") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { readingsSaver.launch("eat_wat_血糖讀值_${LocalDate.now()}.csv") }, enabled = s.stats.count > 0) { Text("血糖讀值") }
+                }
             }
         }
         item {
