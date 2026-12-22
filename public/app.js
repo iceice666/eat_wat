@@ -439,9 +439,12 @@ function renderForecast(view) {
   }
   const { head } = view;
   // A clock time: the minutes count from the last reading, which may be old.
+  // With the sensor correction the range is not an 80% interval for every user.
+  const range = view.estimate ? "估計範圍" : "80% 區間";
+  const note = view.estimate ? `<p class="fc-basis">第 1 型或血糖波動大時，實際落在範圍內約 6–7 成</p>` : "";
   card.innerHTML = `<div class="fc-k">${fmtTime(view.t + head.minutes * MIN)} 大約</div>
     <div class="fc-main"><b>${Math.round(head.point)}</b><span class="muted small">mg/dL</span><span class="fc-trend">${DEMO_TREND[view.trend] ?? ""}</span></div>
-    <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · 80% 區間 ${Math.round(head.low)}–${Math.round(head.high)}</p>${warn}`;
+    <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · ${range} ${Math.round(head.low)}–${Math.round(head.high)}</p>${note}${warn}`;
 }
 
 function renderDay(readings, meals, from, to, view = null) {

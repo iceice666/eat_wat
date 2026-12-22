@@ -275,7 +275,7 @@ export function evaluate(
   readings: readonly ForecastReading[],
   meals: readonly ForecastMeal[],
   t: number,
-): { features: Features; network: NetworkOutput; forecast: Forecast } | null {
+): { features: Features; network: NetworkOutput; changes: number[]; forecast: Forecast } | null {
   const features = buildFeatures(readings, meals, t);
   if (!features) return null;
 
@@ -312,5 +312,6 @@ export function evaluate(
     fall: event[1],
   };
 
-  return { features, network, forecast: { t, point, low, high, trend } };
+  const changes = Array.from(change, (v) => v * model.scale); // ordered as HORIZONS
+  return { features, network, changes, forecast: { t, point, low, high, trend } };
 }

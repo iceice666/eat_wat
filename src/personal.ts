@@ -4,6 +4,7 @@
 import { CALIB_WINDOW, SPACING, offsetFrom, pastResiduals } from "./calibrate.ts";
 import type { Store } from "./db.ts";
 import { HORIZONS, buildFeatures, evaluate, type ForecastMeal, type ForecastReading, type Model } from "./forecast.ts";
+import { libreForecast, type Libre, type LibreHorizon } from "./libre.ts";
 import { mealForecast, type MealModel } from "./mealmodel.ts";
 import { STACK_HORIZON, combine, type Stack } from "./stack.ts";
 import { toMinute } from "./time.ts";
@@ -54,9 +55,13 @@ export interface Models {
   model: Model | null; // null: this server cannot evaluate the model kind
   mealModel: MealModel | null;
   stack?: Stack | null; // replaces the 30-minute output of `model` outside the post-meal model
+  libre?: Libre | null; // sensor correction on top of `stack`; ignored without it
 }
 
-/** The post-meal model while it applies, otherwise the base model, at 30 minutes the stack if given. */
+/**
+ * The post-meal model while it applies, otherwise the base model, at 30 minutes the stack if given,
+ * then the correction layer at the horizons it is used for.
+ */
 export function predict(
   model: Model,
   mealModel: MealModel | null,
@@ -64,22 +69,31 @@ export function predict(
   meals: readonly ForecastMeal[],
   t: number,
   stack?: Stack | null,
+  libre?: Libre | null,
 ) {
   const after = mealModel ? mealForecast(mealModel, model, readings, meals, t) : null;
   if (after) return { kind: "meal" as const, ...after };
   const made = evaluate(model, readings, meals, t);
   if (!made) return null;
-  const { features, network, forecast: b } = made;
+  const { features, network, changes, forecast: b } = made;
   const stacked = stack ? combine(stack, network, features) : null;
   const { now } = features;
+  const layer = stacked && libre ? libreForecast(libre, features, stacked, changes) : null;
+  // The trend and the interval shown on the daily view are those of 30 minutes.
+  const estimate = !!layer && libre!.use[STACK_HORIZON];
   return {
     kind: "base" as const,
-    trend: stacked?.trend ?? b.trend,
-    horizons: HORIZONS.map((minutes, h) =>
-      stacked && minutes === STACK_HORIZON
+    trend: estimate ? layer!.trend : (stacked?.trend ?? b.trend),
+    horizons: HORIZONS.map((minutes, h) => {
+      if (layer && libre!.use[minutes as LibreHorizon]) {
+        const { point, low, high } = layer.horizons[minutes as LibreHorizon];
+        return { minutes, point: now + point, low: now + low, high: now + high };
+      }
+      return stacked && minutes === STACK_HORIZON
         ? { minutes, point: now + stacked.change, low: now + stacked.low, high: now + stacked.high }
-        : { minutes, point: b.point[h]!, low: b.low[h]!, high: b.high[h]! },
-    ).sort((a, c) => a.minutes - c.minutes),
+        : { minutes, point: b.point[h]!, low: b.low[h]!, high: b.high[h]! };
+    }).sort((a, c) => a.minutes - c.minutes),
+    ...(estimate && { estimate: true }), // the interval is not a calibrated 80% one
   };
 }
 
@@ -97,7 +111,7 @@ export interface PersonalOptions {
  * the given meals (those after `t` count as eaten at `t`). All times are UTC ms.
  */
 function forecastAt(
-  { model, mealModel, stack }: Models,
+  { model, mealModel, stack, libre }: Models,
   history: readonly ForecastReading[],
   eaten: readonly ForecastMeal[],
   t: number,
@@ -120,6 +134,7 @@ function forecastAt(
           meals.map((m) => ({ ts: Math.min(m.ts, t) + shift, carbs: m.carbs ?? UNKNOWN_CARBS })),
           t + shift,
           stack,
+          libre,
         )
       : null;
   return { coverage, forecast: run(eaten), run };
@@ -133,13 +148,14 @@ function forecastAt(
 function calibrator(models: Models, rows: readonly ForecastReading[], meals: readonly ForecastMeal[], t: number) {
   // Past errors are those of the same predictor that is being corrected.
   const uncorrected: Models = { ...models, mealModel: null };
+  const layer = models.stack ? models.libre : null;
   let offsets: Map<number, number> | undefined;
   return (made: ReturnType<typeof predict>): ReturnType<typeof predict> => {
     if (made?.kind !== "base") return made;
     offsets ??= new Map(
       [
         ...pastResiduals(
-          models.stack ?? models.model!,
+          layer ?? models.stack ?? models.model!,
           rows,
           meals,
           t,
@@ -155,7 +171,9 @@ function calibrator(models: Models, rows: readonly ForecastReading[], meals: rea
     return {
       ...made,
       horizons: made.horizons.map((h) => {
-        const by = offsets!.get(h.minutes) ?? 0;
+        const minutes = h.minutes as LibreHorizon;
+        const off = layer?.use[minutes] && !layer.personalCalibration[minutes];
+        const by = off ? 0 : (offsets!.get(h.minutes) ?? 0);
         return { minutes: h.minutes, point: h.point + by, low: h.low + by, high: h.high + by };
       }),
     };

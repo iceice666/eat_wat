@@ -9,6 +9,7 @@ import { Poller } from "./poller.ts";
 import { analyzeMeal, relativeCurve } from "./analysis.ts";
 import { parseLibreViewCsv } from "./csv.ts";
 import { loadModel, type ForecastMeal, type ForecastReading } from "./forecast.ts";
+import { loadLibre, type Libre } from "./libre.ts";
 import { loadMealModel } from "./mealmodel.ts";
 import { loadStack, type Stack } from "./stack.ts";
 import { personalForecast, predict, reviewForecast, type Models } from "./personal.ts";
@@ -29,6 +30,11 @@ const MAX_CSV = 30 * 1024 * 1024;
 
 if (!isLoopback(config.host) && !config.appToken) {
   console.error(`HOST=${config.host} 會讓區網內的裝置連得到這個伺服器。請同時設定 APP_TOKEN，或改回 HOST=127.0.0.1。`);
+  process.exit(1);
+}
+
+if (config.sensor !== "libre" && config.sensor !== "dexcom") {
+  console.error(`FORECAST_SENSOR=${config.sensor} 不支援，只能是 libre 或 dexcom。`);
   process.exit(1);
 }
 
@@ -182,6 +188,20 @@ async function loadStackFile(modelBytes: ArrayBuffer): Promise<Stack | null> {
   }
 }
 
+/** The Libre correction layer; null with another sensor, without the stack, or without a usable file. */
+async function loadLibreFile(modelBytes: ArrayBuffer, stack: Stack | null): Promise<Libre | null> {
+  const file = Bun.file(join(config.demoDir, "libre.json"));
+  if (config.sensor !== "libre" || !(await file.exists())) return null;
+  try {
+    if (!stack) throw new Error("libre.json: 需要可用的 stack.json");
+    const sha = (bytes: ArrayBuffer) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    return loadLibre(await file.json(), sha(modelBytes), sha(await Bun.file(join(config.demoDir, "stack.json")).arrayBuffer()));
+  } catch (error) {
+    console.warn(`不使用感測器校正層：${(error as Error).message}`);
+    return null;
+  }
+}
+
 async function loadModels() {
   if (modelCache) return modelCache;
   const modelFile = Bun.file(join(config.demoDir, "model.json"));
@@ -189,11 +209,13 @@ async function loadModels() {
   const modelBytes = await modelFile.arrayBuffer();
   const model = JSON.parse(new TextDecoder().decode(modelBytes));
   const mealFile = Bun.file(join(config.demoDir, "meal.json"));
+  const stack = model.kind === "linear" ? null : await loadStackFile(modelBytes);
   modelCache = {
     mealModel: model.kind !== "linear" && (await mealFile.exists()) ? loadMealModel(await mealFile.json()) : null,
     kind: String(model.kind),
     model: model.kind === "linear" ? null : loadModel(model),
-    stack: model.kind === "linear" ? null : await loadStackFile(modelBytes),
+    stack,
+    libre: model.kind === "linear" ? null : await loadLibreFile(modelBytes, stack),
   };
   return modelCache;
 }

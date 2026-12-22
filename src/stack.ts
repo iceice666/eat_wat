@@ -19,7 +19,7 @@ type Output = (typeof OUTPUTS)[number];
 /** Point is a change in mg/dL; rise and fall are log-odds. */
 type Outputs = Record<Output, number>;
 
-interface Tree {
+export interface Tree {
   feature: number[]; // -1: leaf
   threshold: number[];
   left: number[];
@@ -27,7 +27,7 @@ interface Tree {
   value: number[];
 }
 
-interface Forest {
+export interface Forest {
   baseline: number;
   trees: Tree[];
 }
@@ -47,12 +47,51 @@ export interface Stack {
   thresholds: { rise: number; fall: number };
 }
 
-function need(ok: unknown, name: string): asserts ok {
-  if (!ok) throw new Error(`stack.json: bad ${name}`);
+export type Need = (ok: unknown, name: string) => asserts ok;
+
+/** Checks for an exported model file; an error names the file and the bad field. */
+export function reader(file: string) {
+  function need(ok: unknown, name: string): asserts ok {
+    if (!ok) throw new Error(`${file}: bad ${name}`);
+  }
+  const finite = (value: unknown, name: string): number => {
+    need(typeof value === "number" && Number.isFinite(value), name);
+    return value;
+  };
+  const numbers = (value: unknown, length: number, name: string): number[] => {
+    need(Array.isArray(value) && value.length === length, name);
+    for (const v of value) finite(v, name);
+    return value as number[];
+  };
+  /** Boosted trees over `features` inputs. */
+  const forest = (raw: any, features: number, name: string): Forest => {
+    const tree = (node: any): Tree => {
+      const size: number = node?.feature?.length;
+      need(size > 0, "tree");
+      const [feature, threshold, left, right, value] = (["feature", "threshold", "left", "right", "value"] as const).map(
+        (key) => numbers(node[key], size, `tree ${key}`),
+      ) as [number[], number[], number[], number[], number[]];
+      feature.forEach((f, at) => {
+        need(Number.isInteger(f) && f >= -1 && f < features, "tree feature");
+        if (f === -1) return;
+        // Children come after their parent, so a walk always ends.
+        for (const child of [left[at]!, right[at]!]) {
+          need(Number.isInteger(child) && child > at && child < size, "tree child");
+        }
+      });
+      return { feature, threshold, left, right, value };
+    };
+    need(Array.isArray(raw?.trees) && raw.trees.length, name);
+    return { baseline: finite(raw.baseline, "baseline"), trees: raw.trees.map(tree) };
+  };
+  return { need, finite, numbers, forest };
 }
 
 /** `modelSha256` is the hex digest of the model.json in use: the stack was fitted on that network. */
 export function loadStack(json: unknown, modelSha256: string): Stack {
+  const check = reader("stack.json");
+  const need: Need = check.need;
+  const { finite, numbers, forest } = check;
   const file = json as any;
   need(file?.version === 1, "version");
   need(file.kind === "stack15", "kind");
@@ -63,35 +102,6 @@ export function loadStack(json: unknown, modelSha256: string): Stack {
     throw new Error("stack.json: exported for another model.json (sha256 differs)");
   }
 
-  const finite = (value: unknown, name: string): number => {
-    need(typeof value === "number" && Number.isFinite(value), name);
-    return value;
-  };
-  const numbers = (value: unknown, length: number, name: string): number[] => {
-    need(Array.isArray(value) && value.length === length, name);
-    for (const v of value) finite(v, name);
-    return value as number[];
-  };
-  const tree = (raw: any): Tree => {
-    const size: number = raw?.feature?.length;
-    need(size > 0, "tree");
-    const [feature, threshold, left, right, value] = (["feature", "threshold", "left", "right", "value"] as const).map(
-      (key) => numbers(raw[key], size, `tree ${key}`),
-    ) as [number[], number[], number[], number[], number[]];
-    feature.forEach((f, node) => {
-      need(Number.isInteger(f) && f >= -1 && f < FEATURES, "tree feature");
-      if (f === -1) return;
-      // Children come after their parent, so a walk always ends.
-      for (const child of [left[node]!, right[node]!]) {
-        need(Number.isInteger(child) && child > node && child < size, "tree child");
-      }
-    });
-    return { feature, threshold, left, right, value };
-  };
-  const forest = (raw: any): Forest => {
-    need(Array.isArray(raw?.trees) && raw.trees.length, "boosting");
-    return { baseline: finite(raw.baseline, "baseline"), trees: raw.trees.map(tree) };
-  };
   const regression = (raw: any, width: number, name: string): Regression => {
     const scale = numbers(raw?.scale, width, `${name}.scale`);
     need(scale.every((s) => s > 0), `${name}.scale`);
@@ -108,9 +118,9 @@ export function loadStack(json: unknown, modelSha256: string): Stack {
 
   return {
     boosting: {
-      point: forest(file.boosting?.point),
-      rise: forest(file.boosting?.rise),
-      fall: forest(file.boosting?.fall),
+      point: forest(file.boosting?.point, FEATURES, "boosting"),
+      rise: forest(file.boosting?.rise, FEATURES, "boosting"),
+      fall: forest(file.boosting?.fall, FEATURES, "boosting"),
     },
     ridge: regression(file.ridge, FEATURES, "ridge"),
     meta: regression(file.meta, META_INPUTS.length, "meta"),
@@ -123,7 +133,7 @@ export function loadStack(json: unknown, modelSha256: string): Stack {
   };
 }
 
-function walk(forest: Forest, x: readonly number[]): number {
+export function walk(forest: Forest, x: readonly number[]): number {
   let total = forest.baseline;
   for (const { feature, threshold, left, right, value } of forest.trees) {
     let node = 0;
