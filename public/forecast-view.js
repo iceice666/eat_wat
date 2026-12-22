@@ -98,6 +98,7 @@ export function reviewView(r) {
     hold,
     better: tenth(hold - mae),
     inside: Math.round(r.inside * 100),
+    ...(r.estimate && { estimate: true }),
     line: r.points.map((p) => ({ x: p.x, y: p.point, low: p.low, high: p.high })),
     fan: r.points.map((p) => ({ x: p.x, low: p.low, high: p.high })),
   };

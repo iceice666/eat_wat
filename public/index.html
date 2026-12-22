@@ -52,7 +52,7 @@
         <div class="legend" id="day-legend" hidden>
           <span><i style="background:var(--s1)"></i>讀值</span>
           <span><i class="dash"></i>預測</span>
-          <span><i class="fan-key"></i>80% 區間</span>
+          <span id="day-fan-label"><i class="fan-key"></i>80% 區間</span>
         </div>
         <div class="chart" id="day-chart"></div>
         <p class="empty-hint" id="day-chart-empty" hidden></p>
@@ -70,7 +70,7 @@
           <div class="legend">
             <span><i style="background:var(--s1)"></i>實際</span>
             <span><i class="dash"></i>30 分鐘前的預測</span>
-            <span><i class="fan-key"></i>80% 區間</span>
+            <span id="review-fan-label"><i class="fan-key"></i>80% 區間</span>
           </div>
           <div class="chart" id="review-chart"></div>
           <p class="rv-note">事後重算：每個時間點只用當時以前的讀值與餐點。事後補記的餐也會算入，所以可能和當時畫面顯示的不同。「維持現值」是猜 30 分鐘後和當下一樣。</p>

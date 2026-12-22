@@ -168,6 +168,10 @@ describe("the layer in the user's forecasts", () => {
     expect(got).toHaveProperty("estimate", true);
     const review = reviewForecast(store, layered(), end - 120 * MIN, end, { calibrate: false });
     expect(review.points.every((p) => p.point === 105)).toBe(true);
+    expect(review).toHaveProperty("estimate", true);
+    expect(reviewForecast(store, base, end - 120 * MIN, end)).not.toHaveProperty("estimate");
+    const unused = layered({ use: { "15": true, "30": false, "60": true } });
+    expect(reviewForecast(store, unused, end - 120 * MIN, end)).not.toHaveProperty("estimate");
     const tried = personalForecast(store, layered(), { at: end, typed: { ts: end, carbs: 60 }, calibrate: false });
     expect(tried.without!.horizons[1]!.point).toBe(105);
   });
@@ -207,6 +211,13 @@ describe("the layer in the user's forecasts", () => {
     const options = { at: end, typed: { ts: end, carbs: 60 } };
     const after = personalForecast(store, { ...layered(), mealModel }, options);
     expect(after.forecast!.kind).toBe("meal");
+    // A review made only of post-meal points carries no flag.
+    const eaten = new Store(openDb(":memory:"));
+    flat(eaten, end);
+    eaten.addMeal({ ts: end - 60 * MIN, carbs: 60, title: "飯", kind: "", note: "", photo: null });
+    const review = reviewForecast(eaten, { ...layered(), mealModel }, end - 45 * MIN, end);
+    expect(review.points.length).toBeGreaterThan(0);
+    expect(review).not.toHaveProperty("estimate");
     expect(after.forecast).toEqual(personalForecast(store, { ...base, mealModel }, options).forecast);
   });
 });
@@ -226,7 +237,7 @@ describe("server with libre.json", () => {
       seed: (dataDir) => {
         const db = openDb(join(dataDir, "eat_wat.sqlite"));
         flat(new Store(db), now);
-        db.close();
+        db.close(true); // close() alone would release the file only at garbage collection
       },
     });
     servers.push(server);

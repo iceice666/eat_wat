@@ -282,6 +282,7 @@ export function reviewForecast(
   let origins = 0;
   let start = 0; // first row inside the model's window
   let slot = -1;
+  let estimate = false; // some point is from the correction layer
   for (let i = 0; i < rows.length && rows[i]!.ts <= to; i++) {
     const { ts: t, mgdl } = rows[i]!;
     if (t < from) continue;
@@ -295,6 +296,7 @@ export function reviewForecast(
     if (options.calibrate !== false) made = calibrator(models, rows, meals, t)(made);
     const head = made?.horizons.find((h) => h.minutes === REVIEW_AHEAD);
     if (!head) continue;
+    if (made!.kind === "base" && made!.estimate) estimate = true;
     const x = t + REVIEW_AHEAD * MIN;
     let best: ForecastReading | undefined; // on a tie the earlier reading wins
     for (let j = i + 1; j < rows.length && rows[j]!.ts <= x + MATCH; j++) {
@@ -316,5 +318,6 @@ export function reviewForecast(
     holdMae: mean((p) => Math.abs(p.mgdl - p.actual!)),
     inside: mean((p) => (p.actual! >= p.low && p.actual! <= p.high ? 1 : 0)),
     points,
+    ...(estimate && { estimate: true }),
   };
 }

@@ -388,9 +388,10 @@ function renderReview(view, readings, from, to) {
     ? `比維持現值${view.better > 0 ? "少" : "多"} ${Math.abs(view.better).toFixed(1)} mg/dL`
     : "和維持現值差不多";
   $("#review-vs").textContent = `比較了 ${view.count} 筆，${versus}`;
+  $("#review-fan-label").lastChild.textContent = view.estimate ? "估計範圍" : "80% 區間";
   $("#review-tiles").innerHTML = [
     ["維持現值平均差", view.hold.toFixed(1), "mg/dL"],
-    ["落在 80% 區間", view.inside, "%"],
+    [view.estimate ? "落在估計範圍" : "落在 80% 區間", view.inside, "%"],
   ]
     .map(([k, v, u]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}<span class="u">${u}</span></div></div>`)
     .join("");
@@ -476,6 +477,7 @@ function renderDay(readings, meals, from, to, view = null) {
   const ahead = view && !view.reason ? view : null;
   const near = !!ahead && state.dayRange === "near";
   $("#day-range").hidden = $("#day-legend").hidden = !ahead;
+  $("#day-fan-label").lastChild.textContent = view?.estimate ? "估計範圍" : "80% 區間";
   $$("#day-range button").forEach((b) => b.classList.toggle("on", b.dataset.range === state.dayRange));
   const shown = ahead ? mergeReadings(readings, ahead.past) : readings;
   const x = near ? ahead.window : [from, Math.max(from + DAY, ahead?.end ?? 0)];
