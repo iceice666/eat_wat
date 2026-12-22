@@ -97,7 +97,7 @@ HOST=0.0.0.0 APP_TOKEN=<一串長的隨機字串> bun run start
 - `stack.json`：30 分鐘改用組合模型。
 - `libre.json`：FreeStyle Libre 的感測器校正層，取代非餐後時段的 15／30／60 分鐘預測、區間和升降標籤（檔案裡沒開啟的時距維持原本的模型）。需要同一次匯出所依據的 `model.json` 和 `stack.json`；不符或格式錯誤時，啟動後第一次預測會印出警告並退回原本的模型。餐後模型接手時和「預測展示」分頁不受影響。
 
-環境變數 `FORECAST_SENSOR` 是你用的感測器：`libre`（預設）或 `dexcom`；`dexcom` 不套用 `libre.json`，其他值會讓伺服器無法啟動。校正層生效時，預測卡片的區間標示為「估計範圍」，不是 80% 區間：第 1 型或血糖波動大時，實際值落在範圍內約 7–8 成。
+環境變數 `FORECAST_SENSOR` 是你用的感測器：`libre`（預設）或 `dexcom`；`dexcom` 不套用 `libre.json`，其他值會讓伺服器無法啟動。資料來自 Dexcom 時（包括匯入別人的紀錄來展示）要設成 `dexcom`。校正層生效時，預測卡片的區間標示為「估計範圍」，不是 80% 區間：第 1 型或血糖波動大時，實際值落在範圍內約 7–8 成。
 
 不顯示預測的情況（畫面會寫原因）：
 
@@ -154,6 +154,7 @@ bun run check     # TypeScript 型別檢查
   - 加上 `replay.json`：出現「預測展示」分頁，功能和網頁版相同（重播、播放、顯示真實值、試算「現在吃了什麼」），不會碰到你自己的資料。
   - 加上 `meal.json`：最近 2 小時內有進食時改用餐後模型（15–120 分鐘）。餐後模型不做誤差校正。
   - 加上 `stack.json`：你自己資料的 30 分鐘預測改用組合模型（預測展示不用）。只有為目前 `model.json` 匯出的 `stack.json` 才會使用（比對 sha256），「設定」會顯示是否使用中。
+  - `libre.json`（感測器校正層）只有網頁版支援，手機版維持原本的模型。所以兩邊的預測會不同。
   - 推論是網頁版 `src/forecast.ts`、`src/mealmodel.ts`、`src/food.ts`、`src/personal.ts`、`src/calibrate.ts`、`src/stack.ts`、`public/forecast-view.js` 的 Kotlin 移植（`android/app/src/main/java/app/eatwat/core/`），單元測試用同一份 PyTorch golden（`app/src/test/resources/forecast/`，複製自 `test/fixtures/`），個人預測、回顧、校正、組合模型和食物表的測試移植自網頁版的測試。改其中一邊時，另一邊也要跟著改。
 
 ## 建置與安裝
