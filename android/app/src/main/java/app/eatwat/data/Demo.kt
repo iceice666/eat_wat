@@ -8,10 +8,13 @@ import app.eatwat.core.MealModel
 import app.eatwat.core.Recording
 import app.eatwat.core.Stack
 import app.eatwat.core.isRecording
+import app.eatwat.core.isZip
 import app.eatwat.core.loadMealModel
 import app.eatwat.core.loadModel
 import app.eatwat.core.loadRecording
 import app.eatwat.core.loadStack
+import app.eatwat.core.readLimited
+import app.eatwat.core.unzipNamed
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -116,9 +119,28 @@ object DemoStore {
             }
         }.getOrNull() ?: uri.lastPathSegment ?: "檔案"
 
+    /** Checks one file by its content and writes it to [folder]. Returns its label for the user. */
+    private fun save(folder: File, bytes: ByteArray): String {
+        val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { error("不是 JSON 檔") }
+        val (target, label) = when {
+            isRecording(json) -> loadRecording(json).let { "replay.json" to "重播紀錄（${it.readings.size} 筆）" }
+            json.optString("kind") == "lstm" -> loadModel(json).let { "model.json" to "LSTM 模型" }
+            json.optString("kind") == "linear" -> "model.json" to "線性模型（App 只顯示讀值）"
+            json.optString("kind") == "trees" -> loadMealModel(json).let { "meal.json" to "餐後模型" }
+            // Its model.json may come later; whether they match is checked on load.
+            json.optString("kind") == "stack15" -> loadStack(json, null).let { "stack.json" to "30 分鐘組合模型" }
+            else -> error("認不得的檔案，需要 model.json、replay.json、meal.json 或 stack.json")
+        }
+        val tmp = File(folder, "$target.tmp")
+        tmp.writeBytes(bytes) // byte for byte, so model.json keeps the sha256 stack.json names
+        if (!tmp.renameTo(File(folder, target))) error("寫入失敗")
+        return label
+    }
+
     /**
      * Checks each file by its content (file names from the picker are not reliable)
-     * and copies the good ones in. Returns a message for the user. Call off the main thread.
+     * and copies the good ones in. A zip is unpacked first; in it only the names in
+     * [NAMES] count. Returns a message for the user. Call off the main thread.
      */
     fun import(ctx: Context, uris: List<Uri>): String {
         val done = mutableListOf<String>()
@@ -127,32 +149,17 @@ object DemoStore {
         for (uri in uris) {
             val name = displayName(ctx, uri)
             runCatching {
-                val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        if (out.size() > MAX_BYTES) error("檔案太大")
-                    }
-                    out.toByteArray()
-                } ?: error("讀不到檔案")
-                val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { error("不是 JSON 檔") }
-                val (target, label) = when {
-                    isRecording(json) -> loadRecording(json).let { "replay.json" to "重播紀錄（${it.readings.size} 筆）" }
-                    json.optString("kind") == "lstm" -> loadModel(json).let { "model.json" to "LSTM 模型" }
-                    json.optString("kind") == "linear" -> "model.json" to "線性模型（App 只顯示讀值）"
-                    json.optString("kind") == "trees" -> loadMealModel(json).let { "meal.json" to "餐後模型" }
-                    // Its model.json may come later; whether they match is checked on load.
-                    json.optString("kind") == "stack15" -> loadStack(json, null).let { "stack.json" to "30 分鐘組合模型" }
-                    else -> error("認不得的檔案，需要 model.json、replay.json、meal.json 或 stack.json")
+                val bytes = ctx.contentResolver.openInputStream(uri)?.use { readLimited(it, MAX_BYTES) } ?: error("讀不到檔案")
+                if (isZip(bytes)) {
+                    unzipNamed(bytes, NAMES, MAX_BYTES).ifEmpty { error("zip 裡沒有 model.json、replay.json、meal.json 或 stack.json") }
+                } else {
+                    listOf(name to bytes)
                 }
-                val tmp = File(folder, "$target.tmp")
-                tmp.writeBytes(bytes) // byte for byte, so model.json keeps the sha256 stack.json names
-                if (!tmp.renameTo(File(folder, target))) error("寫入失敗")
-                label
-            }.onSuccess { done += it }.onFailure { failed += "$name：${it.message}" }
+            }.onSuccess { files ->
+                for ((file, bytes) in files) {
+                    runCatching { save(folder, bytes) }.onSuccess { done += it }.onFailure { failed += "$file：${it.message}" }
+                }
+            }.onFailure { failed += "$name：${it.message}" }
         }
         if (done.isNotEmpty()) _version.value++
         return buildList {
