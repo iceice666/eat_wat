@@ -340,13 +340,14 @@ describe("GET /api/forecast", () => {
   const noPolling = { LLU_MOCK: "0", LLU_EMAIL: "", LLU_PASSWORD: "" };
 
   test("live and look-back answers from the user's database", async () => {
-    const latest = toMinute(Date.now() - 5 * MIN);
+    // On a quarter hour, so the two hours reviewed always span the same 15-minute slots.
+    const latest = Math.floor((Date.now() - 5 * MIN) / (15 * MIN)) * 15 * MIN;
     const server = await start(FIXTURES, {
       env: noPolling,
       seed(dataDir) {
         const db = openDb(join(dataDir, "eat_wat.sqlite"));
         new Store(db).upsertReadings(Array.from({ length: 145 }, (_, k) => row(latest - k * 5 * MIN, 100 + (k % 7))));
-        db.close();
+        db.close(true); // close() alone would release the file only at garbage collection
       },
     });
     try {

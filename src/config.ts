@@ -25,6 +25,7 @@ export const config = {
   photoDir: join(dataDir, "photos"),
   publicDir: resolve(import.meta.dir, "../public"),
   demoDir: resolve(env.DEMO_DIR || "./model-demo"),
+  sensor: env.FORECAST_SENSOR?.trim().toLowerCase() || "libre", // "libre" or "dexcom"
 };
 
 export const isLoopback = (h: string) => h === "127.0.0.1" || h === "localhost" || h === "::1";

@@ -209,7 +209,7 @@ describe("server with stack.json", () => {
       seed: (dataDir) => {
         const db = openDb(join(dataDir, "eat_wat.sqlite"));
         flat(new Store(db), now);
-        db.close();
+        db.close(true); // close() alone would release the file only at garbage collection
       },
     });
     servers.push(server);

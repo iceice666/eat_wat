@@ -388,9 +388,10 @@ function renderReview(view, readings, from, to) {
     ? `比維持現值${view.better > 0 ? "少" : "多"} ${Math.abs(view.better).toFixed(1)} mg/dL`
     : "和維持現值差不多";
   $("#review-vs").textContent = `比較了 ${view.count} 筆，${versus}`;
+  $("#review-fan-label").lastChild.textContent = view.estimate ? "估計範圍" : "80% 區間";
   $("#review-tiles").innerHTML = [
     ["維持現值平均差", view.hold.toFixed(1), "mg/dL"],
-    ["落在 80% 區間", view.inside, "%"],
+    [view.estimate ? "落在估計範圍" : "落在 80% 區間", view.inside, "%"],
   ]
     .map(([k, v, u]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}<span class="u">${u}</span></div></div>`)
     .join("");
@@ -439,9 +440,12 @@ function renderForecast(view) {
   }
   const { head } = view;
   // A clock time: the minutes count from the last reading, which may be old.
+  // With the sensor correction the range is not an 80% interval for every user.
+  const range = view.estimate ? "估計範圍" : "80% 區間";
+  const note = view.estimate ? `<p class="fc-basis">第 1 型或血糖波動大時，實際落在範圍內約 7–8 成</p>` : "";
   card.innerHTML = `<div class="fc-k">${fmtTime(view.t + head.minutes * MIN)} 大約</div>
     <div class="fc-main"><b>${Math.round(head.point)}</b><span class="muted small">mg/dL</span><span class="fc-trend">${DEMO_TREND[view.trend] ?? ""}</span></div>
-    <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · 80% 區間 ${Math.round(head.low)}–${Math.round(head.high)}</p>${warn}`;
+    <p class="fc-basis">以 ${fmtTime(view.t)} 的讀值 ${Math.round(view.mgdl)} 推算 · ${range} ${Math.round(head.low)}–${Math.round(head.high)}</p>${note}${warn}`;
 }
 
 function renderDay(readings, meals, from, to, view = null) {
@@ -473,6 +477,7 @@ function renderDay(readings, meals, from, to, view = null) {
   const ahead = view && !view.reason ? view : null;
   const near = !!ahead && state.dayRange === "near";
   $("#day-range").hidden = $("#day-legend").hidden = !ahead;
+  $("#day-fan-label").lastChild.textContent = view?.estimate ? "估計範圍" : "80% 區間";
   $$("#day-range button").forEach((b) => b.classList.toggle("on", b.dataset.range === state.dayRange));
   const shown = ahead ? mergeReadings(readings, ahead.past) : readings;
   const x = near ? ahead.window : [from, Math.max(from + DAY, ahead?.end ?? 0)];

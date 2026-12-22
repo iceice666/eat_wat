@@ -20,6 +20,7 @@ export function forecastView(f) {
     t: f.t,
     mgdl: last.mgdl,
     trend: f.forecast.trend,
+    ...(f.forecast.estimate && { estimate: true }),
     head: horizons.find((h) => h.minutes === 30) ?? horizons[0],
     line: [{ x: f.t, y: last.mgdl }, ...horizons.map((h) => ({ x: at(h), y: h.point }))],
     fan: [{ x: f.t, low: last.mgdl, high: last.mgdl }, ...horizons.map((h) => ({ x: at(h), low: h.low, high: h.high }))],
@@ -97,6 +98,7 @@ export function reviewView(r) {
     hold,
     better: tenth(hold - mae),
     inside: Math.round(r.inside * 100),
+    ...(r.estimate && { estimate: true }),
     line: r.points.map((p) => ({ x: p.x, y: p.point, low: p.low, high: p.high })),
     fan: r.points.map((p) => ({ x: p.x, low: p.low, high: p.high })),
   };
